@@ -99,6 +99,9 @@ def main() -> None:
         state.set_step(0)
         if hook_info is not None:
             hook_info["attn_calls"] = 0
+            if isinstance(hook_info.get("megakernel"), dict):
+                hook_info["megakernel"]["ffn_swiglu_mx_calls"] = 0
+                hook_info["megakernel"]["block_adaln_ffn_calls"] = 0
         dist.barrier()
         torch.npu.synchronize()
         torch.npu.reset_peak_memory_stats()

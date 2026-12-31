@@ -11,11 +11,19 @@ Only **`P10_mxfp8_alg1_triton2d`** is recommended for production deployment (unc
 - **Matmul (`matmul-1/2`)**: Drop-in `MXFP8Linear` using `npu_dynamic_mx_quant(..., block_size=32, scale_alg=1)` (zero-cost `+1.0~2.2 dB` across 60/60 matrices) + FP32 bias compatibility for `aclnnQuantMatmulV5`.
 - **MegaKernel (`mega-1/2`)**: 2D `BLOCK_M=32` Triton `fused_qkv_rope_bnsd_ksum` (`2.708×` S2, `cos=1.0`, free FP32 `k_mean`), full-width `28,672` `npu_swiglu_mx_quant(activate_left=False)` (`3.18 TB/s`), `RefKVSlabCache` (bit-exact `k_ref/v_ref` pre-quant slab), and cross-image `scale_alg=1 -> 0` auto-fallback guard.
 - **Zero-Intrusion Integration (`arch-2`)**: `H3A5BraidPlugin` + `install_live_xgen_hooks` (excludes `adaln_proj`, supports `SP8 / SP4 / SP2`, and includes `patch_vae_mxfp8=False` preset option `P11_mxfp8_vae_exact_tail10`).
-- **Live Block MegaKernel Wiring (`patch_block_megakernels`)**: When `enable_megakernel=True` and `matmul_mode="mxfp8"`, automatically wires `npu_swiglu_mx_quant(28672)` → `MXFP8Linear.forward_prequant` inside `ff.forward`, block-level AdaLN+RMSNorm+MXFP8 quant → `fc1.forward_prequant` (with shape/dtype/training fallback to original forward), `precomputed_k_mean` support in `dense_attention_braid`, and readiness detection for `mega2_wave6_triton_2d_h128`. *(Note: syntax-verified on pure CPU; live NPU timing verification awaits free A5 cards.)*
+- **Live Block MegaKernel Wiring (`patch_block_megakernels`)**: When `enable_megakernel=True` and `matmul_mode="mxfp8"`, automatically wires `npu_swiglu_mx_quant(28672, swiglu_mode=0)` → `MXFP8Linear.forward_prequant` inside `ff.forward`, block-level AdaLN+RMSNorm+MXFP8 quant → `fc1.forward_prequant` (with shape/dtype/training fallback to original forward), `precomputed_k_mean` support in `dense_attention_braid`, and readiness detection for `mega2_wave6_triton_2d_h128`. *(Verified live on 8-card `SP8` `a5_16_209`: `50/50` blocks patched, `2500/2500` calls hit.)*
 
 ## Verification Summary (`雨夜撑伞同行_R2VA_5s_5img`, 50 Steps, 1344×768×124f)
 
-### 1. Real 4-Card (`SP4`) E2E + `xGen V0.7.4 tools/h3_qc (v2.2)` Dual-Layer Audit (`vs BF16_golden`)
+### 1. Real 8-Card (`SP8`, `a5_16_209`) E2E + `xGen V0.7.4 tools/h3_qc (v2.2)` Dual-Layer Audit (`vs BF16_golden`)
+
+| Preset | 8-Card Time | Peak HBM | `SSIM` (`v2.2`) | `Sharp` / `HF` | Flicker `d2 / alt` | Cut Drift / Melt | Color `C* / L_std / Δp02(late)` | Audio `hf / specMid` | Pro | Gate 2 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `BF16_golden` | `178.29 s` *(no warmup)* | `69.15 GiB` | `1.0000` | `1.000× / 1.000×` | `1.000 / 1.000` | `0f / 0f` | `1.000 / 1.000 / 0.000` | — | — | Ref |
+| `P0_stock` | `96.53 s` (`1.000×`) | `51.46 GiB` | `0.9462 (G)` | `0.999× / 0.999× (G)` | `1.022 / 1.001 (G)` | `0f / 0f` | `1.003 / 1.001 / -0.001 (CLEAN)` | `1.019 / 0.976` | `N []` | `PASS` |
+| **`P10_mxfp8_alg1_triton2d`** | **`70.83 s` (`1.363×` vs P0 / `2.517×` vs BF16)** | **`49.83 GiB`** | **`0.8475 (G)`** *(vs P0 `0.8616`)* | **`1.020× / 0.990× (G)`** | **`1.001 / 1.000 (G)`** | **`0f / 0f`** | **`1.008 / 1.005 / -0.001 (CLEAN)`** | **`0.803 / 0.957`** | **`N []`** | **`PASS`** |
+
+### 2. Real 4-Card (`SP4`) E2E + `xGen V0.7.4 tools/h3_qc (v2.2)` Dual-Layer Audit (`vs BF16_golden`)
 
 | Preset | 4-Card Time | Peak HBM | `SSIM` (`v2.2`) | `Sharp` / `HF` | Flicker `d2 / alt` | Cut Drift / Melt | Color `C* / L_std / Δp02(late)` | Pro Trigger | Gate 2 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |

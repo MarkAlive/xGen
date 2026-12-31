@@ -292,13 +292,13 @@ def fused_swiglu_mx(
     if hasattr(torch_npu, "npu_swiglu_mx_quant"):
         try:
             return torch_npu.npu_swiglu_mx_quant(
-                x, activate_dim=dim, activate_left=activate_left,
+                x, activate_dim=dim, activate_left=activate_left, swiglu_mode=0,
                 axis=-1, dst_type=dt, round_mode="rint", scale_alg=scale_alg,
             )
         except RuntimeError:
             if scale_alg != 0:
                 return torch_npu.npu_swiglu_mx_quant(
-                    x, activate_dim=dim, activate_left=activate_left,
+                    x, activate_dim=dim, activate_left=activate_left, swiglu_mode=0,
                     axis=-1, dst_type=dt, round_mode="rint", scale_alg=0,
                 )
             raise
@@ -590,6 +590,7 @@ def patch_block_megakernels(dit: nn.Module, cfg: Any, state: BraidStepState) -> 
         "ffn_swiglu_mx_patched": 0,
         "ffn_swiglu_mx_calls": 0,
         "block_adaln_ffn_patched": 0,
+        "block_adaln_ffn_calls": 0,
         "triton2d_qkv_ready": False,
     }
     if not hasattr(dit, "transformer_blocks") or cfg.matmul_mode != "mxfp8":
@@ -632,6 +633,7 @@ def patch_block_megakernels(dit: nn.Module, cfg: Any, state: BraidStepState) -> 
                         and hidden_states.dtype == torch.bfloat16 and adaln_indices is not None
                         and adaln_indices.numel() == hidden_states.shape[1]
                         and not _blk.training):
+                    res["block_adaln_ffn_calls"] += 1
                     shift, scale, gate, shiftf, scalef, gatef = _blk.adaln_proj(temb)
                     n1 = _blk.norm1(hidden_states) * (1.0 + scale.index_select(0, adaln_indices)) + shift.index_select(0, adaln_indices)
                     branch = _blk.attn(n1, rotary_emb, attention_mask)
