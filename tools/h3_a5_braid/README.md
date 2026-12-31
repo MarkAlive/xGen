@@ -11,6 +11,7 @@ Only **`P10_mxfp8_alg1_triton2d`** is recommended for production deployment (unc
 - **Matmul (`matmul-1/2`)**: Drop-in `MXFP8Linear` using `npu_dynamic_mx_quant(..., block_size=32, scale_alg=1)` (zero-cost `+1.0~2.2 dB` across 60/60 matrices) + FP32 bias compatibility for `aclnnQuantMatmulV5`.
 - **MegaKernel (`mega-1/2`)**: 2D `BLOCK_M=32` Triton `fused_qkv_rope_bnsd_ksum` (`2.708×` S2, `cos=1.0`, free FP32 `k_mean`), full-width `28,672` `npu_swiglu_mx_quant(activate_left=False)` (`3.18 TB/s`), `RefKVSlabCache` (bit-exact `k_ref/v_ref` pre-quant slab), and cross-image `scale_alg=1 -> 0` auto-fallback guard.
 - **Zero-Intrusion Integration (`arch-2`)**: `H3A5BraidPlugin` + `install_live_xgen_hooks` (excludes `adaln_proj`, supports `SP8 / SP4 / SP2`, and includes `patch_vae_mxfp8=False` preset option `P11_mxfp8_vae_exact_tail10`).
+- **Live Block MegaKernel Wiring (`patch_block_megakernels`)**: When `enable_megakernel=True` and `matmul_mode="mxfp8"`, automatically wires `npu_swiglu_mx_quant(28672)` → `MXFP8Linear.forward_prequant` inside `ff.forward`, block-level AdaLN+RMSNorm+MXFP8 quant → `fc1.forward_prequant` (with shape/dtype/training fallback to original forward), `precomputed_k_mean` support in `dense_attention_braid`, and readiness detection for `mega2_wave6_triton_2d_h128`. *(Note: syntax-verified on pure CPU; live NPU timing verification awaits free A5 cards.)*
 
 ## Verification Summary (`雨夜撑伞同行_R2VA_5s_5img`, 50 Steps, 1344×768×124f)
 

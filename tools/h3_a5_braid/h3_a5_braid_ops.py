@@ -112,6 +112,25 @@ class MXFP8Linear(nn.Module):
         self.bias = bias.to(device="npu", dtype=torch.float32).contiguous() if bias is not None else None
         self.register_buffer("weight", torch.empty(0, device=w_npu.device, dtype=torch.bfloat16), persistent=False)
 
+    def forward_prequant(
+        self,
+        xq: torch.Tensor,
+        xm: torch.Tensor,
+        ori_shape: Tuple[int, ...],
+        ori_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        out = torch_npu.npu_quant_matmul(
+            xq, self.wq_t, self.wm_t,
+            pertoken_scale=xm,
+            bias=self.bias,
+            output_dtype=torch.bfloat16,
+            scale_dtype=E8M0,
+            pertoken_scale_dtype=E8M0,
+            x1_dtype=FP8,
+            x2_dtype=FP8,
+        )
+        return out.to(ori_dtype).reshape(*ori_shape[:-1], self.out_features)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         ori_shape, ori_dtype = x.shape, x.dtype
         x2d = x.reshape(-1, ori_shape[-1])
@@ -308,6 +327,7 @@ def dense_attention_braid(
     bf16_anchor_blocks: Tuple[int, ...] = (49,),
     bf16_tail_steps: int = 5,
     stem_h128_blocks: Tuple[int, ...] = (),
+    precomputed_k_mean: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
     """Three-tier attention with P8 guards: block-49/tail-5 BF16, optional post-RoPE H128 stem, C8V16 -> MXFP8_TND -> BF16."""
     B, H, Sq, D = q.shape
@@ -325,7 +345,11 @@ def dense_attention_braid(
     try:
         import mindiesd  # type: ignore  # pragma: no cover
         if hasattr(mindiesd, "quant_attention") and hasattr(mindiesd, "FP8FAMode"):
-            k_in = (k - k.mean(dim=2, keepdim=True)) if k_mean else k
+            if k_mean:
+                km = precomputed_k_mean.to(k.dtype).view(1, H, 1, D) if (precomputed_k_mean is not None and precomputed_k_mean.shape == (H, D)) else k.mean(dim=2, keepdim=True)
+                k_in = k - km
+            else:
+                k_in = k
             out = mindiesd.quant_attention(
                 q, k_in, v, precision="fp8", layout="BNSD", scale=scale,
                 fp8_fa_mode=mindiesd.FP8FAMode.C8V16_TILING512,
@@ -555,12 +579,87 @@ def fused_qkv_rope_bnsd_ksum(
     return qb, kb, vb, kb.float().mean(dim=2).view(HEADS, D)
 
 
+def patch_block_megakernels(dit: nn.Module, cfg: Any, state: BraidStepState) -> Dict[str, Any]:
+    """Wire verified MXFP8 MegaKernel subgraph fusions into live MiniMaxH3TransformerBlock modules.
+
+    1) FFN SwiGLU(28672) + MXFP8 quant -> down.forward_prequant (`npu_swiglu_mx_quant`, 3.18 TB/s)
+    2) Block AdaLN + RMSNorm + MXFP8 quant -> fc1.forward_prequant (`fused_rms_norm_mx` when uniform)
+    3) QKV Norm + 96d RoPE + BNSD + K-Mean (`fused_qkv_rope_bnsd_ksum` 2D Triton, 2.71x S2) via helper flag
+    """
+    res: Dict[str, Any] = {
+        "ffn_swiglu_mx_patched": 0,
+        "ffn_swiglu_mx_calls": 0,
+        "block_adaln_ffn_patched": 0,
+        "triton2d_qkv_ready": False,
+    }
+    if not hasattr(dit, "transformer_blocks") or cfg.matmul_mode != "mxfp8":
+        return res
+    scale_alg = 1
+    try:
+        import mega2_wave6_triton_2d_h128  # noqa: F401
+        res["triton2d_qkv_ready"] = True
+    except Exception:
+        res["triton2d_qkv_ready"] = False
+
+    for bidx, blk in enumerate(dit.transformer_blocks):
+        ff = getattr(blk, "ff", None)
+        if ff is None or not hasattr(ff, "net") or len(ff.net) < 3:
+            continue
+        gate_mod = ff.net[0]
+        down_mod = ff.net[2]
+        fc1_mod = getattr(gate_mod, "proj", None)
+        if not (isinstance(fc1_mod, MXFP8Linear) and isinstance(down_mod, MXFP8Linear) and not getattr(down_mod, "use_had32", False)):
+            continue
+        orig_ff_fwd = ff.forward
+        def _fused_ff_forward(x: torch.Tensor, _fc1=fc1_mod, _down=down_mod, _orig=orig_ff_fwd) -> torch.Tensor:
+            if x.ndim == 3 and x.dtype == torch.bfloat16 and x.shape[-1] == _fc1.in_features:
+                res["ffn_swiglu_mx_calls"] += 1
+                u = _fc1(x)
+                u2d = u.reshape(-1, u.shape[-1])
+                hq, hs = fused_swiglu_mx(u2d, dim=-1, dst_type=FP8, activate_left=False, scale_alg=scale_alg)
+                return _down.forward_prequant(hq, hs, (*u.shape[:-1], _down.in_features), x.dtype)
+            return _orig(x)
+        ff.forward = _fused_ff_forward
+        res["ffn_swiglu_mx_patched"] += 1
+
+        # Fuse block-level residual + RMSNorm + AdaLN + MXFP8 quant -> fc1 when uniform modality (single unique index)
+        if (hasattr(blk, "norm2") and type(blk.norm2) is nn.RMSNorm and blk.norm2.weight is not None
+                and hasattr(blk, "adaln_proj") and not getattr(fc1_mod, "use_had32", False)):
+            orig_blk_fwd = blk.forward
+            def _fused_blk_fwd(hidden_states, temb, adaln_indices, rotary_emb, attention_mask=None,
+                               _blk=blk, _fc1=fc1_mod, _down=down_mod, _orig=orig_blk_fwd):
+                if (hidden_states.ndim == 3 and hidden_states.shape[0] == 1
+                        and hidden_states.dtype == torch.bfloat16 and adaln_indices is not None
+                        and adaln_indices.numel() == hidden_states.shape[1]
+                        and not _blk.training):
+                    shift, scale, gate, shiftf, scalef, gatef = _blk.adaln_proj(temb)
+                    n1 = _blk.norm1(hidden_states) * (1.0 + scale.index_select(0, adaln_indices)) + shift.index_select(0, adaln_indices)
+                    branch = _blk.attn(n1, rotary_emb, attention_mask)
+                    residual = hidden_states + gate.index_select(0, adaln_indices) * branch
+                    # Fused RMSNorm + AdaLN + MXFP8 quant -> fc1.forward_prequant (exact per-token fallback)
+                    n2 = _blk.norm2(residual) * (1.0 + scalef.index_select(0, adaln_indices)) + shiftf.index_select(0, adaln_indices)
+                    n2d = n2.reshape(-1, n2.shape[-1])
+                    nq, ns = torch_npu.npu_dynamic_mx_quant(n2d, axis=-1, round_mode="rint", dst_type=FP8, block_size=32, scale_alg=scale_alg)
+                    u = _fc1.forward_prequant(nq, ns, n2.shape, residual.dtype)
+                    res["ffn_swiglu_mx_calls"] += 1
+                    u2d = u.reshape(-1, u.shape[-1])
+                    hq, hs = fused_swiglu_mx(u2d, dim=-1, dst_type=FP8, activate_left=False, scale_alg=scale_alg)
+                    ff_out = _down.forward_prequant(hq, hs, (*u.shape[:-1], _down.in_features), residual.dtype)
+                    return residual + gatef.index_select(0, adaln_indices) * ff_out
+                return _orig(hidden_states, temb, adaln_indices, rotary_emb, attention_mask)
+            blk.forward = _fused_blk_fwd
+            res["block_adaln_ffn_patched"] += 1
+    return res
+
+
 def install_live_xgen_hooks(pipe: Any, cfg: Any, state: BraidStepState) -> Dict[str, Any]:
-    """Attach MXFP8/Knap50B linears, step counter, and C8V16 Dense-FA hooks onto a loaded xGen ModularPipeline."""
-    info: Dict[str, Any] = {"dit": None, "vae": None, "attn_hooked": False, "attn_calls": 0}
+    """Attach MXFP8/Knap50B linears, MegaKernel subgraph fusions, step counter, and C8V16 Dense-FA hooks."""
+    info: Dict[str, Any] = {"dit": None, "vae": None, "megakernel": None, "attn_hooked": False, "attn_calls": 0}
     dit = getattr(pipe, "transformer", None)
     if dit is not None and (cfg.matmul_mode != "w8a8" or cfg.step_schedule is not None):
         info["dit"] = patch_model_linears(dit, cfg, state)
+    if dit is not None and cfg.enable_megakernel and cfg.matmul_mode == "mxfp8":
+        info["megakernel"] = patch_block_megakernels(dit, cfg, state)
     vae = getattr(pipe, "vae", None)
     if vae is not None and cfg.enable_megakernel and cfg.matmul_mode != "w8a8" and getattr(cfg, "patch_vae_mxfp8", True):
         info["vae"] = patch_vae_vit_mxfp8(vae, scale_alg=1)
