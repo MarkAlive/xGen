@@ -1,11 +1,13 @@
 """Wave 6 Lane mega-2: 2D Block-Tiled Triton QKNorm+96dRoPE+BNSD+Partial K-Mean (+ optional H128 stem)."""
 from __future__ import annotations
 import json, math, sys, traceback
-import torch, torch_npu
+import torch
+try:
+    import torch_npu  # type: ignore
+except Exception:
+    torch_npu = None
 import triton
 import triton.language as tl
-sys.path.insert(0, "/dev/shm/h3_braid_rsi")
-from frozen_eval_contract import SHAPES_SP8, BLOCKS_50STEPS, paired_time_ms, accuracy_metrics
 
 HEADS, SP_SIZE, P_HEADS, D = 56, 8, 7, 128
 
@@ -174,6 +176,8 @@ def stock_xgen(qkv, qn_w, kn_w, cos, sin, h128=None, eps=1e-5):
 
 
 def run_wave6():
+    sys.path.insert(0, "/dev/shm/h3_braid_rsi")
+    from frozen_eval_contract import SHAPES_SP8, BLOCKS_50STEPS, paired_time_ms, accuracy_metrics
     torch.npu.set_device(0)
     torch.manual_seed(42)
     dev = "npu:0"

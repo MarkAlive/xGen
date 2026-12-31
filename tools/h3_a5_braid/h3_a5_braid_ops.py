@@ -22,22 +22,34 @@ except Exception:  # pragma: no cover
     FP8 = FP4 = E8M0 = None
 
 
+_H32_CACHE: Dict[Tuple[Any, Any], torch.Tensor] = {}
+_H128_CACHE: Dict[Tuple[Any, Any], torch.Tensor] = {}
+
+
 def make_hadamard32(device: torch.device, dtype: torch.dtype = torch.bfloat16) -> torch.Tensor:
-    """Normalized 32x32 Sylvester Hadamard rotation matrix (H @ H.T == I)."""
+    """Cached normalized 32x32 Sylvester Hadamard rotation matrix (H @ H.T == I)."""
+    key = (device, dtype)
+    if key in _H32_CACHE:
+        return _H32_CACHE[key]
     h = torch.tensor([[1.0]], device="cpu", dtype=torch.float32)
     for _ in range(5):
         h = torch.cat([torch.cat([h, h], dim=1), torch.cat([h, -h], dim=1)], dim=0)
-    h = h * (32.0 ** -0.5)
-    return h.to(device=device, dtype=dtype).contiguous()
+    h = (h * (32.0 ** -0.5)).to(device=device, dtype=dtype).contiguous()
+    _H32_CACHE[key] = h
+    return h
 
 
 def make_hadamard128(device: torch.device, dtype: torch.dtype = torch.bfloat16) -> torch.Tensor:
-    """Normalized 128x128 Sylvester Hadamard rotation matrix for post-RoPE stem H128 blocks."""
+    """Cached normalized 128x128 Sylvester Hadamard rotation matrix for post-RoPE stem H128 blocks."""
+    key = (device, dtype)
+    if key in _H128_CACHE:
+        return _H128_CACHE[key]
     h = torch.tensor([[1.0]], device="cpu", dtype=torch.float32)
     for _ in range(7):
         h = torch.cat([torch.cat([h, h], dim=1), torch.cat([h, -h], dim=1)], dim=0)
-    h = h * (128.0 ** -0.5)
-    return h.to(device=device, dtype=dtype).contiguous()
+    h = (h * (128.0 ** -0.5)).to(device=device, dtype=dtype).contiguous()
+    _H128_CACHE[key] = h
+    return h
 
 
 @dataclass

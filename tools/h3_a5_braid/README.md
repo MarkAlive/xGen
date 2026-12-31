@@ -54,3 +54,18 @@ For `4-card SP4` fallback: set `H3_NPROC=4` and `ASCEND_RT_VISIBLE_DEVICES=<4 he
 - `run_8card_50step_triple.sh` — Turnkey launcher (uses A5-native `ND` format: `H3_MATMUL_NZ=0`, `H3_VAE_BATCH_TILES=0`, `H3_VAE_VIT_OPT=0`)
 - `run_xgen_braid.py` — Env-driven CLI wrapper
 - `MANIFEST.json` — Verified SHA-256 staging manifest
+
+
+## H3-Braid-RSI v2 Verified SP8 50-Step Production Presets (`a5_16_209`, `h3_qc v2.2` Zero-Alert)
+
+Always run with **`--text_encoder_tp 8`** and **`H3_VAE_ENC_BATCH=1`** (`te_lm_ms`: `8,907 → 225 ms`, `39.6×`; `vae_encode_ms`: `396 → 129 ms`, `3.08×`). Keep `bf16_attn_anchor_blocks=(0,1,48,49)` + `patch_vae_mxfp8=False` under `--text_encoder_tp 8` to eliminate `TONE_COMPRESS`.
+
+| Preset (`rain_5s_5img`, 50 steps) | E2E (2× repeat) | vs `P0_tetp8` (`88.26 s`) | vs `BF16` (`178.29 s`) | `SSIM` (`BF16`/`P0`) | `h3_qc v2.2` |
+|---|---|---|---|---|---|
+| `P10_turbo_teacache` (**Mainline v6**) | **`24.040 / 24.053 s`** | **`3.672×`** | **`7.416×`** | `0.8299 / 0.8425` | `ALL G / ALERTS=[] / PRO=False` |
+| `P10_balanced_taylorseer` | **`27.548 / 27.803 s`** | **`3.204×`** | **`6.472×`** | `0.8331 / 0.8479` | `ALL G / ALERTS=[] / PRO=False` |
+| `P10_strict_ssim85` | **`36.195 / 36.156 s`** | **`2.439×`** | **`4.926×`** | **`0.8483 / 0.8656`** | `ALL G / ALERTS=[] / PRO=False` |
+| `P10_iso50_triton` (w/ `te_tp=1`) | `67.230 s` (`61.16 s` w/ `te_tp=8`*) | `1.436×` | `2.652×` | `0.8414` | `ALL G / ALERTS=[] / PRO=False` |
+
+Cross-case verified on `雨夜撑伞同行_R2VA_5s_9img` (`BF16_golden = 151.022 s`): `turbo = 30.556 s (4.942×)`, `balanced = 35.112 s (4.301×)` — both `ALL G / ALERTS=[] / PRO=False`.
+Modules added: `h3_a5_braid_v2_hooks.py` (Triton `QKNorm+96dRoPE` + hookless dispatch), `h3_a5_braid_stepcache.py` (adaptive damped `TaylorSeer/TeaCache`). `packed_overlap_a2a` intentionally excluded (bit-exact but slower under `HCCL_DETERMINISTIC=true`).
