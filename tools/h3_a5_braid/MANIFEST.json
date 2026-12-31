@@ -1,0 +1,40 @@
+{
+  "campaign": "H3-Braid-RSI-v1",
+  "wave": "wave8-hour7-final",
+  "timestamp_utc": "2026-12-30T22:22:00Z",
+  "target_case": "雨夜撑伞同行_R2VA_5s_5img",
+  "eval_steps": 50,
+  "blocks_per_request": 2500,
+  "framework": "Offline Standalone xGen (NO vllm-omni, NO Sparse FA)",
+  "canonical_presets": {
+    "P0_stock": {"identity": "01a9869f7905aee7", "schedule": "50xw8a8 + BF16 FA"},
+    "P10_mxfp8_alg1_triton2d": {"identity": "76e6516c13c3a4c4", "schedule": "50xmxfp8 scale_alg=1 + Triton2D QKV + stem12 H128 + b49/tail5 BF16 FA + RefKVSlab + VAE B=32 MXFP8"},
+    "P10_knap50b_35_mxfp8_15_triton2d": {"identity": "a445759847e65e25", "schedule": "35xmxfp4+15xmxfp8 + Knap-50%-B + Triton2D QKV + stem12 H128 + b49/tail5 BF16 FA + RefKVSlab + VAE B=32 MXFP8"}
+  },
+  "preserved_presets": ["P4_braid_mxfp8_sage", "P5_step_hybrid_35mxfp4_15mxfp8", "P6_mxfp8_fc2had_sage", "P6_step35_15_knap25", "P7_mxfp8_alg1_kvslab", "P7_step35_15_knap25_triton", "P8_mxfp8_alg1_stemH128", "P8_step35_15_knap50b_cal", "P9_mxfp8_35_int8_15", "P9_knap50b_35_int8_15"],
+  "remote_lf_sha256_verified_identical_200_and_209": {
+    "h3_a5_braid_plugin.py": "9166681d060cf426ef3c03af372267a3467b41a7f81e5a1f0169d1d9bf878128",
+    "h3_a5_braid_ops.py": "4bb41d2bcedbef9e11d929016c71bf9b24b998f70a676edde749b470f7f0978e",
+    "run_xgen_braid.py": "5416b07c27afcfc6850e9d7f48270f96fa9e0b46e701226ba633043f4416d2b1",
+    "run_8card_50step_triple.sh": "cf89610028ad6210ddb8ca3347169297efd4ae9e053cc98bbd3c4855bde7924a",
+    "mega2_wave6_triton_2d_h128.py": "5f6095a468f2becfd11673b3d94396c475fca2682709de341c48342438c48f29"
+  },
+  "local_crlf_sha256": {
+    "h3_a5_braid_plugin.py": {"bytes": 15697, "sha256": "9c9f768408bd42d97bbebe72c72ece6b4d67ef5ad06c1291a3c87b8f09df01d0"},
+    "h3_a5_braid_ops.py": {"bytes": 24481, "sha256": "f31876c794dd195eca990aec7d3172d55e0f96da0e963004d488872354f739e7"},
+    "run_xgen_braid.py": {"bytes": 4049, "sha256": "0a916e96f4000ca0c83fa41bb822728f9412471a4c8ff8920b0875ae8606f615"},
+    "run_8card_50step_triple.sh": {"bytes": 5302, "sha256": "c63518e2195fad7200a1aa93ab4188d2628567526c1b05875ef524e9e78e0b67"}
+  },
+  "host_shm_assets": {
+    "A5_16_200": {
+      "xgen_diffusers_model": "/dev/shm/xgen_diffusers_model (vae 3/3 703 keys, transformer_ref 13/13 639 keys, ALL_OK)",
+      "adaln_51step": "/dev/shm/h3_braid_rsi/ref2va-51step.safetensors (981892288 bytes, 2654 tensors, sha256=9867df85ea0ec8f8a484affa37e1f98afa3e89193deca5add532ec7b4cda58e5, mode=644)",
+      "shm_free": "364G / 752G"
+    },
+    "a5_16_209": {
+      "xgen_diffusers_model": "/dev/shm/xgen_diffusers_model (vae 3/3 703 keys, transformer_ref 13/13 639 keys, ALL_OK)",
+      "adaln_51step": "/dev/shm/h3_braid_rsi/ref2va-51step.safetensors (pre-baking via pure-CPU container)",
+      "shm_free": "501G / 752G"
+    }
+  }
+}

@@ -1,0 +1,47 @@
+# MiniMax-H3 Ascend 950DT (A5) Production Optimization Plugin (`tools/h3_a5_braid`)
+
+Zero-intrusion offline `xGen V0.7.3` optimization plugin for **MiniMax-H3 (`Ref2VA`)** on **Ascend 950DT (`dav-3510`, CANN 9.3.0.P253, 100% Dense FA, zero `vllm-omni`)**.
+
+## Production-Admitted Configuration: `P10_mxfp8_alg1_triton2d`
+
+Only **`P10_mxfp8_alg1_triton2d`** is recommended for production deployment (uncalibrated 4-bit `Knap-50%-B` is excluded from default admission pending `SmoothQuant(α=0.5)` calibration hookup).
+
+### Core Optimizations Included
+- **Dense Attention (`attn-1/2`)**: `mindiesd.quant_attention(..., fp8_fa_mode=FP8FAMode.C8V16_TILING512)` with exact softmax-invariant `K - mean_S(K)` DC-outlier removal, `block 49 BF16` anchor, and optional post-RoPE `stem12_H128` (`[0..10, 12]`).
+- **Matmul (`matmul-1/2`)**: Drop-in `MXFP8Linear` using `npu_dynamic_mx_quant(..., block_size=32, scale_alg=1)` (zero-cost `+1.0~2.2 dB` across 60/60 matrices) + FP32 bias compatibility for `aclnnQuantMatmulV5`.
+- **MegaKernel (`mega-1/2`)**: 2D `BLOCK_M=32` Triton `fused_qkv_rope_bnsd_ksum` (`2.708×` S2, `cos=1.0`, free FP32 `k_mean`), full-width `28,672` `npu_swiglu_mx_quant(activate_left=False)` (`3.18 TB/s`), `RefKVSlabCache` (bit-exact `k_ref/v_ref` pre-quant slab), and cross-image `scale_alg=1 -> 0` auto-fallback guard.
+- **Zero-Intrusion Integration (`arch-2`)**: `H3A5BraidPlugin` + `install_live_xgen_hooks` (excludes `adaln_proj`, supports `SP8 / SP4 / SP2`, and includes `patch_vae_mxfp8=False` preset option `P11_mxfp8_vae_exact_tail10`).
+
+## Verification Summary (`雨夜撑伞同行_R2VA_5s_5img`, 50 Steps, 1344×768×124f)
+
+### 1. Real 4-Card (`SP4`) E2E + `xGen V0.7.4 tools/h3_qc (v2.2)` Dual-Layer Audit (`vs BF16_golden`)
+
+| Preset | 4-Card Time | Peak HBM | `SSIM` (`v2.2`) | `Sharp` / `HF` | Flicker `d2 / alt` | Cut Drift / Melt | Color `C* / L_std / Δp02(late)` | Pro Trigger | Gate 2 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `BF16_golden` | `207.93 s` | `61.73 GiB` | `1.0000` | `1.000× / 1.000×` | `1.000 / 1.000` | `0f / 0f` | `1.000 / 1.000 / 0.000` | — | Ref |
+| `P0_stock` | `177.28 s` | `52.12 GiB` | `0.9464 (G)` | `1.001× / 1.000× (G)` | `1.049 / 1.021 (G)` | `0f / 0f` | `1.004 / 1.002 / -0.001 (CLEAN)` | `N []` | `PASS` |
+| **`P10_mxfp8_alg1_triton2d`** | **`131.85 s` (`1.345×`)** | **`50.24 GiB`** | **`0.8457 (G)`** *(vs P0 `0.8567`)* | **`1.021× / 0.992× (G)`** | **`0.954 / 1.001 (G)`** | **`0f / 0f`** | **`1.009 / 1.005 / -0.004 (CLEAN)`** | **`N []`** | **`PASS`** |
+
+- **Gate 2 Subject/Audio Check**: 2-person identity strictly conserved (no cloning/interpenetration), verbatim ASR `"雨小一点了。走吧，你撑伞。"`, `20ms` audio envelope correlation `0.9970` (`vs P0`), `Log-Mel cos = 0.9868`, `specMid = 0.9571`. The `00:03` early umbrella raise is verified `BASE_INHERITED` (present in `BF16_golden`).
+- **8-Card (`SP8`) Audited Strict-Additive Projection (`S2`, 50 steps)**: `74.54 s -> 41.82 s` (`1.782×`); 20-step vs `v0` (`36.65 s`): `17.32 s` (`2.116×`); `2,500`-block full-Softmax resident ODE `x_50`: `66.68 dB / cos=0.99978` (`+5.08 dB` vs Stock INT8 `61.60 dB`).
+
+## Usage (Offline Standalone `xGen`)
+
+```bash
+export H3_NPROC=8 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
+export H3_MODEL=/dev/shm/xgen_diffusers_model
+export H3_ADALN=/dev/shm/h3_braid_rsi/ref2va-51step.safetensors
+bash tools/h3_a5_braid/run_8card_50step_triple.sh /tmp/h3_out
+```
+
+For `4-card SP4` fallback: set `H3_NPROC=4` and `ASCEND_RT_VISIBLE_DEVICES=<4 healthy NPUs>`.
+
+## Files
+- `h3_a5_braid_plugin.py` — `BraidConfig`, preset registry, SHA-256 config identity, runtime hook manager
+- `h3_a5_braid_ops.py` — `MXFP8Linear`, `DualBankHybridLinear`, fused MX helpers, `RefKVSlabCache`, `install_live_xgen_hooks`
+- `mega2_wave6_triton_2d_h128.py` — 2D `BLOCK_M=32` Triton `QKV+RoPE+BNSD+KSum (+H128)` kernels
+- `e2e_8card_50step_dense_runner.py` — Adaptive `SP8/SP4/SP2` 50-step Dense-FA runner (includes `transformers 5.x` vision compat & `dist.broadcast` capability guard)
+- `eval_4way_with_bf16_gt.py` — Windowed SSIM / PSNR / orthonormal MCD / Log-Mel / 20ms envelope audit & contact sheet generator
+- `run_8card_50step_triple.sh` — Turnkey launcher (uses A5-native `ND` format: `H3_MATMUL_NZ=0`, `H3_VAE_BATCH_TILES=0`, `H3_VAE_VIT_OPT=0`)
+- `run_xgen_braid.py` — Env-driven CLI wrapper
+- `MANIFEST.json` — Verified SHA-256 staging manifest
