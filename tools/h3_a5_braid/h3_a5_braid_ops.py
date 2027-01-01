@@ -7,6 +7,7 @@ and register_all(plugin, cfg) for run_xgen_braid.py.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import gc
 from typing import Any, Dict, Optional, Tuple
 
 import torch
@@ -438,6 +439,7 @@ def patch_model_linears(model: nn.Module, cfg: Any, state: BraidStepState) -> Di
             forced_mxfp8_count += 1
         if is_fc2:
             fc2_had32_count += 1
+        use_dual = hybrid and (not is_forced) and (bidx is None or bidx not in cfg.mxfp8_anchor_blocks)
         new_mod: nn.Module = (
             DualBankHybridLinear(
                 w_src, getattr(child, "bias", None),
@@ -447,13 +449,17 @@ def patch_model_linears(model: nn.Module, cfg: Any, state: BraidStepState) -> Di
                 early_mode=early_mode, late_mode=late_mode,
                 force_int8=is_int8_tail, state=state,
             )
-            if hybrid
+            if use_dual
             else MXFP8Linear(w_src, getattr(child, "bias", None), use_had32=is_fc2)
         )
         parent_name, _, attr = name.rpartition(".")
         parent = model.get_submodule(parent_name) if parent_name else model
         setattr(parent, attr, new_mod)
+        del child, w_src
         replaced += 1
+    gc.collect()
+    if torch_npu is not None:
+        torch.npu.empty_cache()
     return {
         "replaced_linears": replaced, "hybrid": hybrid,
         "forced_mxfp8_projs": forced_mxfp8_count, "fc2_had32_layers": fc2_had32_count,

@@ -14,7 +14,7 @@ import torch_npu
 import triton
 import triton.language as tl
 
-from h3_a5_braid_ops import BraidStepState, FP8, MXFP8Linear, dense_attention_braid, fused_swiglu_mx
+from h3_a5_braid_ops import BraidStepState, DualBankHybridLinear, FP8, MXFP8Linear, dense_attention_braid, fused_swiglu_mx
 
 
 @triton.jit
@@ -105,9 +105,60 @@ def _a2a_after(x: torch.Tensor, group: Any, sp: int) -> torch.Tensor:
     return out.permute(1, 2, 0, 3, 4).reshape(B, M, sp * hp * D).contiguous()
 
 
-def install_v2_block_hooks(dit: nn.Module, cfg: Any, state: BraidStepState, scale_alg: int = 1) -> Dict[str, Any]:
-    """Hookless SP8 block dispatch with Triton QKNorm+96dRoPE and SwiGLU-MX (no packed A2A)."""
-    stats = {"blocks_patched": 0, "attn_calls": 0, "triton_qkr_calls": 0, "swiglu_mx_calls": 0}
+def _a2a_hw_mx8_before(x: torch.Tensor, group: Any, sp: int) -> torch.Tensor:
+    """HW MXFP8 SP All-to-All (Wave 9b: 1.51x E2E, PSNR=46.73 dB / cos=0.999645 vs BF16)."""
+    B, M, H, D = x.shape
+    hp = H // sp
+    inp = x.view(B, M, sp, hp, D).permute(2, 0, 1, 3, 4).contiguous()
+    xq, xs = torch_npu.npu_dynamic_mx_quant(inp, axis=-1, round_mode="rint", dst_type=FP8, block_size=32, scale_alg=1)
+    oq, os_ = torch.empty_like(xq), torch.empty_like(xs)
+    dist.all_to_all_single(oq.view(torch.uint8), xq.view(torch.uint8), group=group)
+    dist.all_to_all_single(os_.view(torch.uint8), xs.view(torch.uint8), group=group)
+    out = torch_npu.npu_anti_mx_quant(oq, os_)
+    return out.permute(1, 0, 2, 3, 4).reshape(B, sp * M, hp, D).transpose(1, 2).contiguous()
+
+
+def _a2a_hw_mx8_qkv_packed(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, group: Any, sp: int):
+    """Packed 1x HW MXFP8 QKV SP All-to-All (Wave 9b: 1.63x vs BF16 3x, PSNR=46.73 dB)."""
+    B, M, H, D = q.shape
+    hp = H // sp
+    inp = torch.stack([q, k, v], dim=1).view(B, 3, M, sp, hp, D).permute(3, 1, 0, 2, 4, 5).contiguous()
+    xq, xs = torch_npu.npu_dynamic_mx_quant(inp, axis=-1, round_mode="rint", dst_type=FP8, block_size=32, scale_alg=1)
+    oq, os_ = torch.empty_like(xq), torch.empty_like(xs)
+    dist.all_to_all_single(oq.view(torch.uint8), xq.view(torch.uint8), group=group)
+    dist.all_to_all_single(os_.view(torch.uint8), xs.view(torch.uint8), group=group)
+    out = torch_npu.npu_anti_mx_quant(oq, os_)
+    out = out.permute(1, 2, 0, 3, 4, 5).reshape(3, B, sp * M, hp, D).transpose(2, 3).contiguous()
+    return out[0], out[1], out[2]
+
+
+def _a2a_hw_mx8_after(x: torch.Tensor, group: Any, sp: int) -> torch.Tensor:
+    """HW MXFP8 post-attention SP All-to-All (Wave 9b: 1.46x E2E, PSNR=46.73 dB / cos=0.999645)."""
+    B, hp, S, D = x.shape
+    M = S // sp
+    inp = x.view(B, hp, sp, M, D).permute(2, 0, 3, 1, 4).contiguous()
+    xq, xs = torch_npu.npu_dynamic_mx_quant(inp, axis=-1, round_mode="rint", dst_type=FP8, block_size=32, scale_alg=1)
+    oq, os_ = torch.empty_like(xq), torch.empty_like(xs)
+    dist.all_to_all_single(oq.view(torch.uint8), xq.view(torch.uint8), group=group)
+    dist.all_to_all_single(os_.view(torch.uint8), xs.view(torch.uint8), group=group)
+    out = torch_npu.npu_anti_mx_quant(oq, os_)
+    return out.permute(1, 2, 0, 3, 4).reshape(B, M, sp * hp * D).contiguous()
+
+
+def install_v2_block_hooks(dit: nn.Module, cfg: Any, state: BraidStepState, scale_alg: int = 1, use_fused_norm1_mx: bool = True, use_hw_mx8_a2a: bool = False) -> Dict[str, Any]:
+    """Hookless SP8 block dispatch with step counter, Triton QKNorm+96dRoPE, fused norm1+MX, packed HW MXFP8 A2A, and SwiGLU-MX."""
+    if not getattr(dit, "_braid_step_hooked", False):
+        dit.register_forward_hook(lambda _m, _i, _o: state.set_step(state.current_step + 1))
+        dit._braid_step_hooked = True
+    _has_anti_mx = use_hw_mx8_a2a and hasattr(torch_npu, "npu_anti_mx_quant")
+    _norm1_mx = None
+    if use_fused_norm1_mx:
+        try:
+            import mindiesd  # type: ignore
+            _norm1_mx = getattr(mindiesd, "rms_norm_indexed_scale_shift_dynamic_mx_quant", None)
+        except Exception:
+            _norm1_mx = None
+    stats = {"blocks_patched": 0, "attn_calls": 0, "triton_qkr_calls": 0, "swiglu_mx_calls": 0, "fused_norm1_mx_calls": 0, "hw_mx8_a2a_calls": 0}
     attn_tail = int(cfg.attn_bf16_tail_steps)
     bf16_anchors = tuple(cfg.bf16_attn_anchor_blocks)
     stem_h128 = tuple(cfg.stem_h128_blocks)
@@ -118,13 +169,16 @@ def install_v2_block_hooks(dit: nn.Module, cfg: Any, state: BraidStepState, scal
         fc1, down = getattr(ff.net[0], "proj", None), ff.net[2]
         to_q, to_k, to_v = getattr(attn, "to_q", None), getattr(attn, "to_k", None), getattr(attn, "to_v", None)
         to_out = attn.to_out[0] if hasattr(attn, "to_out") else None
-        if not all(isinstance(m, MXFP8Linear) for m in (fc1, down, to_q, to_k, to_v, to_out)):
+        if not all(isinstance(m, (MXFP8Linear, DualBankHybridLinear)) for m in (fc1, down, to_q, to_k, to_v, to_out)):
             continue
+        _all_qkv_mx8 = all(isinstance(m, MXFP8Linear) for m in (to_q, to_k, to_v))
+        _fc1_mx8 = isinstance(fc1, MXFP8Linear)
+        _down_mx8 = isinstance(down, MXFP8Linear)
         orig_blk = blk.forward
 
         def _blk_fwd(hidden_states, temb, adaln_indices, rotary_emb, attention_mask=None,
                      _bidx=bidx, _blk=blk, _attn=attn, _q=to_q, _k=to_k, _v=to_v, _o=to_out,
-                     _fc1=fc1, _down=down, _orig=orig_blk):
+                     _fc1=fc1, _down=down, _orig=orig_blk, _qkv_mx8=_all_qkv_mx8, _f1m=_fc1_mx8, _dm=_down_mx8):
             if (hidden_states.ndim != 3 or hidden_states.shape[0] != 1 or hidden_states.dtype != torch.bfloat16
                     or adaln_indices is None or adaln_indices.numel() != hidden_states.shape[1]
                     or _blk.training or attention_mask is not None or rotary_emb is None):
@@ -132,10 +186,18 @@ def install_v2_block_hooks(dit: nn.Module, cfg: Any, state: BraidStepState, scal
             pm = getattr(_attn, "parallel_manager", None)
             sp = pm.sp_size if pm is not None else 1
             shift, scale, gate, shiftf, scalef, gatef = _blk.adaln_proj(temb)
-            n1 = _blk.norm1(hidden_states) * (1.0 + scale.index_select(0, adaln_indices)) + shift.index_select(0, adaln_indices)
-            q = _q(n1).unflatten(-1, (_attn.heads, -1))
-            k = _k(n1).unflatten(-1, (_attn.heads, -1))
-            v = _v(n1).unflatten(-1, (_attn.heads, -1))
+            if _qkv_mx8 and _norm1_mx is not None and adaln_indices.dtype in (torch.int32, torch.int64):
+                stats["fused_norm1_mx_calls"] += 1
+                idx_i32 = adaln_indices if adaln_indices.dtype == torch.int32 else adaln_indices.to(torch.int32)
+                n1q, n1s = _norm1_mx(hidden_states[0], _blk.norm1.weight, shift, scale, idx_i32, eps=float(_blk.norm1.eps), dst_type="float8_e4m3fn")
+                q = _q.forward_prequant(n1q, n1s, hidden_states.shape, hidden_states.dtype).unflatten(-1, (_attn.heads, -1))
+                k = _k.forward_prequant(n1q, n1s, hidden_states.shape, hidden_states.dtype).unflatten(-1, (_attn.heads, -1))
+                v = _v.forward_prequant(n1q, n1s, hidden_states.shape, hidden_states.dtype).unflatten(-1, (_attn.heads, -1))
+            else:
+                n1 = _blk.norm1(hidden_states) * (1.0 + scale.index_select(0, adaln_indices)) + shift.index_select(0, adaln_indices)
+                q = _q(n1).unflatten(-1, (_attn.heads, -1))
+                k = _k(n1).unflatten(-1, (_attn.heads, -1))
+                v = _v(n1).unflatten(-1, (_attn.heads, -1))
             if rotary_emb[0].shape == (q.shape[1], 96):
                 stats["triton_qkr_calls"] += 1
                 q, k = fused_qk_norm_rope(q, k, _attn.norm_q, _attn.norm_k, rotary_emb[0], rotary_emb[1])
@@ -143,8 +205,13 @@ def install_v2_block_hooks(dit: nn.Module, cfg: Any, state: BraidStepState, scal
                 q, k = _attn.norm_q(q), _attn.norm_k(k)
                 from x_diffusers.framework.transformer.minimax_h3 import _rope_minimax_h3
                 q, k = _rope_minimax_h3(q, k, *rotary_emb)
+            _use_mx_comm = _has_anti_mx and (_bidx not in bf16_anchors) and (state.current_step < (cfg.eval_steps - attn_tail))
             if sp > 1:
-                q, k, v = _a2a_before(q, pm.sp_group, sp), _a2a_before(k, pm.sp_group, sp), _a2a_before(v, pm.sp_group, sp)
+                if _use_mx_comm:
+                    stats["hw_mx8_a2a_calls"] += 1
+                    q, k, v = _a2a_hw_mx8_qkv_packed(q, k, v, pm.sp_group, sp)
+                else:
+                    q, k, v = _a2a_before(q, pm.sp_group, sp), _a2a_before(k, pm.sp_group, sp), _a2a_before(v, pm.sp_group, sp)
             else:
                 q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
             stats["attn_calls"] += 1
@@ -153,14 +220,23 @@ def install_v2_block_hooks(dit: nn.Module, cfg: Any, state: BraidStepState, scal
                 step_idx=state.current_step, block_idx=_bidx, eval_steps=cfg.eval_steps,
                 bf16_anchor_blocks=bf16_anchors, bf16_tail_steps=attn_tail, stem_h128_blocks=stem_h128,
             )
-            aout = _a2a_after(aout.type_as(q), pm.sp_group, sp) if sp > 1 else aout.transpose(1, 2).flatten(2, 3).type_as(q)
+            if sp > 1:
+                aout = _a2a_hw_mx8_after(aout.type_as(q), pm.sp_group, sp) if _use_mx_comm else _a2a_after(aout.type_as(q), pm.sp_group, sp)
+            else:
+                aout = aout.transpose(1, 2).flatten(2, 3).type_as(q)
             residual = hidden_states + gate.index_select(0, adaln_indices) * _o(aout)
             n2 = _blk.norm2(residual) * (1.0 + scalef.index_select(0, adaln_indices)) + shiftf.index_select(0, adaln_indices)
-            nq, ns = torch_npu.npu_dynamic_mx_quant(n2.reshape(-1, n2.shape[-1]), axis=-1, round_mode="rint", dst_type=FP8, block_size=32, scale_alg=scale_alg)
-            u = _fc1.forward_prequant(nq, ns, n2.shape, residual.dtype)
-            stats["swiglu_mx_calls"] += 1
-            hq, hs = fused_swiglu_mx(u.reshape(-1, u.shape[-1]), dim=-1, dst_type=FP8, activate_left=False, scale_alg=scale_alg)
-            return residual + gatef.index_select(0, adaln_indices) * _down.forward_prequant(hq, hs, (*u.shape[:-1], _down.in_features), residual.dtype)
+            if _f1m:
+                nq, ns = torch_npu.npu_dynamic_mx_quant(n2.reshape(-1, n2.shape[-1]), axis=-1, round_mode="rint", dst_type=FP8, block_size=32, scale_alg=scale_alg)
+                u = _fc1.forward_prequant(nq, ns, n2.shape, residual.dtype)
+            else:
+                u = _fc1(n2)
+            if _dm:
+                stats["swiglu_mx_calls"] += 1
+                hq, hs = fused_swiglu_mx(u.reshape(-1, u.shape[-1]), dim=-1, dst_type=FP8, activate_left=False, scale_alg=scale_alg)
+                return residual + gatef.index_select(0, adaln_indices) * _down.forward_prequant(hq, hs, (*u.shape[:-1], _down.in_features), residual.dtype)
+            uh, ug = u.chunk(2, dim=-1)
+            return residual + gatef.index_select(0, adaln_indices) * _down(uh * torch.nn.functional.silu(ug))
 
         blk.forward = _blk_fwd
         stats["blocks_patched"] += 1
