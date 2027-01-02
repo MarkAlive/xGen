@@ -40,6 +40,6 @@ import h3_fa_m43_ext
 print("[BUILD_OK]", h3_fa_m43_ext.__file__)
 PY
 else
-  nm -D "$OUT_DIR"/h3_fa_m43_ext*.so | grep -q " T PyInit_h3_fa_m43_ext$"
+  nm -D "$OUT_DIR"/h3_fa_m43_ext*.so | grep " T PyInit_h3_fa_m43_ext$" >/dev/null
   echo "[BUILD_OK_CPU_ONLY] PyInit_h3_fa_m43_ext verified (no /dev/davinci_manager mounted)"
 fi
