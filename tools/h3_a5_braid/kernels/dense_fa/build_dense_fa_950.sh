@@ -32,9 +32,16 @@ if [ -n "$OBJDUMP" ]; then
     echo "[OBJCHECK] $(basename "$so") unknown_insn=$cnt"
   done
 fi
-python3 - "$OUT_DIR" << 'PY'
-import sys, torch
+if [ -e /dev/davinci_manager ]; then
+  python3 - "$OUT_DIR" << 'PY'
+import sys, torch, torch_npu
 sys.path.insert(0, sys.argv[1])
 import h3_fa_bf16_ext, h3_fa_m43_ext
 print("[BUILD_OK]", h3_fa_bf16_ext.__file__, h3_fa_m43_ext.__file__)
 PY
+else
+  for sym in PyInit_h3_fa_bf16_ext PyInit_h3_fa_m43_ext; do
+    nm -D "$OUT_DIR"/h3_fa_*.so | grep -q " T ${sym}$"
+  done
+  echo "[BUILD_OK_CPU_ONLY] PyInit symbols verified (no /dev/davinci_manager mounted)"
+fi
