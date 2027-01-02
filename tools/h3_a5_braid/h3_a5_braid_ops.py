@@ -70,8 +70,9 @@ def _pack_mxfp(
     we = w
     if had32 is not None:
         we = (we.reshape(-1, 32) @ had32).reshape_as(w)
+    kw = {"dst_type_max": 7.25} if (dst_type == FP4 and scale_alg == 2) else {}
     wq, wm = torch_npu.npu_dynamic_mx_quant(
-        we, axis=-1, round_mode="rint", dst_type=dst_type, block_size=32, scale_alg=scale_alg
+        we, axis=-1, round_mode="rint", dst_type=dst_type, block_size=32, scale_alg=scale_alg, **kw
     )
     return wq.t(), wm.transpose(0, 1)
 
@@ -87,8 +88,9 @@ def _mm_mxfp(
     xi = x
     if had32 is not None:
         xi = (xi.reshape(-1, 32) @ had32).reshape_as(x)
+    kw = {"dst_type_max": 7.25} if (dst_type == FP4 and scale_alg == 2) else {}
     xq, xm = torch_npu.npu_dynamic_mx_quant(
-        xi, axis=-1, round_mode="rint", dst_type=dst_type, block_size=32, scale_alg=scale_alg
+        xi, axis=-1, round_mode="rint", dst_type=dst_type, block_size=32, scale_alg=scale_alg, **kw
     )
     out = torch_npu.npu_quant_matmul(
         xq, packed[0], packed[1],
@@ -169,6 +171,7 @@ class DualBankHybridLinear(nn.Module):
         early_mode: str = "mxfp4",
         late_mode: str = "mxfp8",
         force_int8: bool = False,
+        scale_alg: int = 1,
         state: Optional[BraidStepState] = None,
     ) -> None:
         super().__init__()
@@ -180,6 +183,7 @@ class DualBankHybridLinear(nn.Module):
         self.early_mode = early_mode
         self.late_mode = late_mode
         self.force_int8 = force_int8
+        self.scale_alg = int(scale_alg)
         self.is_anchor = force_mxfp8 or (block_idx is not None and block_idx in anchor_blocks)
         self.state = state or BraidStepState()
         w_npu = weight.to(device="npu", dtype=torch.bfloat16).contiguous()
@@ -193,13 +197,15 @@ class DualBankHybridLinear(nn.Module):
         else:
             self.int8_packed = None
         if not force_int8:
-            self.fp8_had32 = make_hadamard32(w_npu.device, torch.bfloat16) if fc2_had32 else None
-            self.fp8_packed = _pack_mxfp(w_npu, FP8, scale_alg=1, had32=self.fp8_had32)
+            # Keep Had32 strictly on the MXFP4 bank; MXFP8 gains <0.04 dB from Had32
+            # while disabling it unlocks fused_swiglu_mx + forward_prequant_fp8 on steps k..49.
+            self.fp8_had32 = None
+            self.fp8_packed = _pack_mxfp(w_npu, FP8, scale_alg=self.scale_alg, had32=None)
         else:
             self.fp8_had32 = None
             self.fp8_packed = None
         if (not self.is_anchor) and (not force_int8) and early_mode == "mxfp4":
-            self.had32 = self.fp8_had32 if self.fp8_had32 is not None else make_hadamard32(w_npu.device, torch.bfloat16)
+            self.had32 = make_hadamard32(w_npu.device, torch.bfloat16) if fc2_had32 else make_hadamard32(w_npu.device, torch.bfloat16)
             self.smooth = smooth_scale.to(device="npu", dtype=torch.bfloat16).contiguous() if smooth_scale is not None else None
             ws = (w_npu * self.smooth.unsqueeze(0)) if self.smooth is not None else w_npu
             self.fp4_packed = _pack_mxfp(ws, FP4, scale_alg=2, had32=self.had32)
@@ -220,6 +226,40 @@ class DualBankHybridLinear(nn.Module):
     def use_mxfp4(self) -> bool:
         return self.active_mode() == "mxfp4"
 
+    def can_prequant_fp8(self) -> bool:
+        return (self.active_mode() == "mxfp8") and (self.fp8_packed is not None) and (self.fp8_had32 is None)
+
+    def can_prequant_int8(self) -> bool:
+        return (self.active_mode() == "w8a8") and (self.int8_packed is not None)
+
+    def forward_prequant_int8(
+        self,
+        xq: torch.Tensor,
+        xs: torch.Tensor,
+        ori_shape: Tuple[int, ...],
+        ori_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        out = torch_npu.npu_quant_matmul(
+            xq, self.int8_packed[0], self.int8_packed[1],
+            bias=self.bias_bf16, pertoken_scale=xs, output_dtype=torch.bfloat16,
+        )
+        return out.to(ori_dtype).reshape(*ori_shape[:-1], self.out_features)
+
+    def forward_prequant_fp8(
+        self,
+        xq: torch.Tensor,
+        xm: torch.Tensor,
+        ori_shape: Tuple[int, ...],
+        ori_dtype: torch.dtype,
+    ) -> torch.Tensor:
+        out = torch_npu.npu_quant_matmul(
+            xq, self.fp8_packed[0], self.fp8_packed[1],
+            pertoken_scale=xm, bias=self.bias,
+            output_dtype=torch.bfloat16, scale_dtype=E8M0,
+            pertoken_scale_dtype=E8M0, x1_dtype=FP8, x2_dtype=FP8,
+        )
+        return out.to(ori_dtype).reshape(*ori_shape[:-1], self.out_features)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         ori_shape, ori_dtype = x.shape, x.dtype
         x2d = x.reshape(-1, ori_shape[-1])
@@ -236,7 +276,7 @@ class DualBankHybridLinear(nn.Module):
             xs = (x2d / self.smooth.unsqueeze(0)) if self.smooth is not None else x2d
             out = _mm_mxfp(xs, self.fp4_packed, FP4, scale_alg=2, had32=self.had32, bias=self.bias)
         else:
-            out = _mm_mxfp(x2d, self.fp8_packed, FP8, scale_alg=1, had32=self.fp8_had32, bias=self.bias)
+            out = _mm_mxfp(x2d, self.fp8_packed, FP8, scale_alg=self.scale_alg, had32=self.fp8_had32, bias=self.bias)
         return out.to(ori_dtype).reshape(*ori_shape[:-1], self.out_features)
 
 
@@ -368,7 +408,7 @@ def dense_attention_braid(
                 fp8_fa_mode=mindiesd.FP8FAMode.C8V16_TILING512,
             )
             return out[:, :, :Sq, :]
-    except ImportError:
+    except (ImportError, RuntimeError):
         pass
     # Pure torch_npu MXFP8_TND_Kmean fallback (FIAv2 modes 6/6/8, 1.418x).
     if hasattr(torch_npu, "npu_fused_infer_attention_score_v2"):
@@ -415,6 +455,8 @@ def patch_model_linears(model: nn.Module, cfg: Any, state: BraidStepState) -> Di
     always_mxfp8 = tuple(getattr(cfg, "always_mxfp8_projs", ("to_out", "wo", "out_proj")))
     fc2_had32_en = bool(getattr(cfg, "fc2_had32", True))
     int8_tail_blocks = tuple(getattr(cfg, "keep_int8_tail_blocks", ()))
+    int8_projs = tuple(getattr(cfg, "force_int8_projs", ()))
+    mxfp8_scale_alg = int(getattr(cfg, "mxfp8_scale_alg", 1))
     early_mode = cfg.step_schedule[1] if hybrid else cfg.matmul_mode
     late_mode = cfg.step_schedule[2] if hybrid else cfg.matmul_mode
     for name, child in list(model.named_modules()):
@@ -434,12 +476,12 @@ def patch_model_linears(model: nn.Module, cfg: Any, state: BraidStepState) -> Di
         bidx = _infer_block_idx(name)
         is_forced = any(tok in name for tok in always_mxfp8)
         is_fc2 = fc2_had32_en and any(tok in name for tok in ("fc2", "ff.net.2", "w2"))
-        is_int8_tail = bidx is not None and bidx in int8_tail_blocks
+        is_int8_tail = (bidx is not None and bidx in int8_tail_blocks) or any(tok in name for tok in int8_projs)
         if is_forced:
             forced_mxfp8_count += 1
         if is_fc2:
             fc2_had32_count += 1
-        use_dual = hybrid and (not is_forced) and (bidx is None or bidx not in cfg.mxfp8_anchor_blocks)
+        use_dual = is_int8_tail or (hybrid and (not is_forced) and (bidx is None or bidx not in cfg.mxfp8_anchor_blocks))
         new_mod: nn.Module = (
             DualBankHybridLinear(
                 w_src, getattr(child, "bias", None),
@@ -447,10 +489,10 @@ def patch_model_linears(model: nn.Module, cfg: Any, state: BraidStepState) -> Di
                 anchor_blocks=cfg.mxfp8_anchor_blocks,
                 force_mxfp8=is_forced, fc2_had32=is_fc2,
                 early_mode=early_mode, late_mode=late_mode,
-                force_int8=is_int8_tail, state=state,
+                force_int8=is_int8_tail, scale_alg=mxfp8_scale_alg, state=state,
             )
             if use_dual
-            else MXFP8Linear(w_src, getattr(child, "bias", None), use_had32=is_fc2)
+            else MXFP8Linear(w_src, getattr(child, "bias", None), scale_alg=mxfp8_scale_alg, use_had32=is_fc2)
         )
         parent_name, _, attr = name.rpartition(".")
         parent = model.get_submodule(parent_name) if parent_name else model

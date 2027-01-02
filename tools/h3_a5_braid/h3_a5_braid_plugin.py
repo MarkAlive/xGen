@@ -46,6 +46,8 @@ class BraidConfig:
     prequant_ref_kv_slab: bool = True  # mega-2: bit-exact C8V16 k_ref/v_ref slab (saves 0.817s S2)
     stem_h128_blocks: Tuple[int, ...] = ()  # P8: post-RoPE H128 blocks (0..10, 12)
     keep_int8_tail_blocks: Tuple[int, ...] = ()  # P9: blocks kept in W8A8 INT8 (40..49)
+    force_int8_projs: Tuple[str, ...] = ()       # Optional projection substrings forced to W8A8 INT8
+    mxfp8_scale_alg: int = 1       # MXFP8 dynamic quant scale_alg (1=default round-up/RNE, 0=legacy)
     teacache_skip_early: int = 0  # 0=off, 16=fixed_skip16_reuse [2..30]
     vae_tile_batch_size: int = 32  # attn-2 W7: -0.135s on 36L Video VAE ViT
     patch_vae_mxfp8: bool = True   # False keeps VAE encoder/decoder 100% exact FP16/BF16
