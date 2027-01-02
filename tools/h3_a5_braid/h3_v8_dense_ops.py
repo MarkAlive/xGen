@@ -1,4 +1,4 @@
-"""Dense-only Ascend 950DT v8 ops: UB-resident AdaLN v2 + m1_bf16 + m43_fused_hif8.
+"""Dense-only Ascend 950DT v8 ops: UB-resident AdaLN v2 + m43_fused_hif8.
 
 Strictly 100% Dense FA ONLY (never touches sparse/BSA kernels).
 """
@@ -102,25 +102,21 @@ def dense_attention_v8(
     v: torch.Tensor,
     scale: float,
     head_num: int,
-    backend: str = "c8v16_m1bf16",
+    backend: str = "m43_dense_hif8",
     step_idx: Optional[int] = None,
     block_idx: Optional[int] = None,
     eval_steps: int = 50,
-    bf16_anchor_blocks: Tuple[int, ...] = (0, 1, 48, 49),
-    bf16_tail_steps: int = 5,
+    bf16_anchor_blocks: Tuple[int, ...] = (),
+    bf16_tail_steps: int = 0,
     stem_h128_blocks: Tuple[int, ...] = (),
     cores: int = 32,
 ) -> torch.Tensor:
-    """100% Dense FA dispatch: m1_bf16 for anchors/tail, m43_fused_hif8 or C8V16 for bulk."""
+    """100% Dense FA dispatch: m43_fused_hif8 primary path with native BF16 FA fallback."""
     B, H, Sq, D = q.shape
     Skv = k.shape[2]
     is_anchor = block_idx is not None and block_idx in bf16_anchor_blocks
     is_tail = step_idx is not None and bf16_tail_steps > 0 and step_idx >= (eval_steps - bf16_tail_steps)
-    use_m1 = "m1bf16" in backend
     if backend == "bf16" or is_anchor or is_tail or B != 1 or D != 128 or min(Sq, Skv) < 512:
-        if use_m1 and B == 1 and D == 128 and min(Sq, Skv) >= 512 and q.dtype == torch.bfloat16:
-            ext = load_dense_ext("h3_fa_bf16_ext")
-            return ext.forward(q.contiguous(), k.contiguous(), v.contiguous(), float(scale), 0, int(cores))
         out = torch_npu.npu_fusion_attention(q, k, v, head_num, "BNSD", scale=scale)
         return (out[0] if isinstance(out, (tuple, list)) else out)[:, :, :Sq, :]
     if "m43" in backend:

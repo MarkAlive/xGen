@@ -1,4 +1,4 @@
-"""Batch A: Strict 50/50 SP8 v8 Runner (exact AdaLN v2 + m1_bf16 + m43_fused_hif8 + fc2_had32)."""
+"""Strict 50/50 SP8 v8 Runner (UB AdaLN v2 + W8A8 QKV/Out + FFN MXFP8 + 100% m43_fused_hif8)."""
 from __future__ import annotations
 import json, os, sys, time, types
 from pathlib import Path
@@ -10,8 +10,7 @@ sys.modules.setdefault("ffmpeg", types.ModuleType("ffmpeg"))
 from x_diffusers import InferenceManager, init_env, parse_args
 import x_diffusers.framework.h3_encoders as _h3_enc
 _h3_enc.configure_vision = lambda *a, **kw: None
-from h3_a5_braid_ops import BraidStepState, patch_model_linears, patch_vae_vit_mxfp8
-from h3_a5_braid_plugin import BraidConfig
+from h3_a5_braid_ops import BraidConfig, BraidStepState, patch_model_linears, patch_vae_vit_mxfp8
 from h3_a5_braid_v8_hooks import install_v8_block_hooks
 from h3_rigor_guard import PhysicalHbmMonitor
 from w10_argv_helper import DEFAULT_RAIN_CASE, build_h3_argv, run_timed_infer, snap_npu
@@ -34,23 +33,24 @@ def main() -> None:
     model_root = os.environ.get("H3_MODEL", "/dev/shm/xgen_diffusers_model")
     is_bf16 = (mode == "bf16_warm")
     sched = tuple(opts["step_schedule"]) if opts.get("step_schedule") else None
-    scale_alg = int(opts.get("scale_alg", 1))
+    scale_alg = int(opts.get("scale_alg", 0))
     int8_tail = tuple(opts.get("keep_int8_tail_blocks", []))
     cfg = BraidConfig.for_preset(
-        "P0_stock" if is_bf16 else "P10_strict_ssim85",
+        "bf16_warm" if is_bf16 else "v8_iso50",
         sp_size=ws, model_root=model_root,
-        attn_bf16_tail_steps=int(opts.get("tail_steps", 6)),
-        bf16_attn_anchor_blocks=tuple(opts.get("bf16_anchors", [0, 1, 48, 49])),
-        patch_vae_mxfp8=bool(opts.get("patch_vae", False)),
+        attn_bf16_tail_steps=int(opts.get("tail_steps", 0)),
+        bf16_attn_anchor_blocks=tuple(opts.get("bf16_anchors", [])),
+        patch_vae_mxfp8=bool(opts.get("patch_vae", not is_bf16)),
         step_schedule=sched, mxfp8_anchor_blocks=tuple(opts.get("mxfp8_anchors", [])),
         fc2_had32=bool(opts.get("fc2_had32", False)),
-        keep_int8_tail_blocks=int8_tail, force_int8_projs=tuple(opts.get("force_int8_projs", [])),
+        keep_int8_tail_blocks=int8_tail,
+        force_int8_projs=tuple(opts.get("force_int8_projs", ["to_q", "to_k", "to_v", "to_out", "wo", "out_proj"])),
         mxfp8_scale_alg=scale_alg,
         always_mxfp8_projs=tuple(opts.get("always_mxfp8_projs", ["to_out", "wo", "out_proj", "fc1", "w_fc1", "linear_1", "ff.net.0"])),
     )
     adaln_mode = opts.get("adaln_mode", "triton_ub_v2")
-    attn_backend = opts.get("attn_backend", "c8v16_m1bf16")
-    use_gate_n2 = bool(opts.get("use_fused_gate_norm2", False))
+    attn_backend = opts.get("attn_backend", "m43_dense_hif8")
+    use_gate_n2 = bool(opts.get("use_fused_gate_norm2", True))
     state = BraidStepState(current_step=0)
     init_env()
     torch.cuda.get_device_capability = lambda *a, **kw: (8, 0)

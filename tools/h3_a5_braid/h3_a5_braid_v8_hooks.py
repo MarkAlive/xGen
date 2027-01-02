@@ -1,20 +1,105 @@
-"""Clean v8 Hookless SP8 Block Dispatch (100% Dense FA + exact AdaLN v2 + m1/m43).
-
-Supports:
-  adaln_mode:   "mindiesd_fused" | "exact_torch" | "triton_ub_v2"
-  attn_backend: "c8v16" | "c8v16_m1bf16" | "m43_dense_hif8_m1bf16"
-"""
+"""Clean v8 Hookless SP8 Block Dispatch (100% Dense FA + UB AdaLN v2 + m43_fused_hif8)."""
 from __future__ import annotations
 
 from typing import Any, Dict
 
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 import torch_npu
+import triton
+import triton.language as tl
 
 from h3_a5_braid_ops import BraidStepState, DualBankHybridLinear, FP8, MXFP8Linear, fused_swiglu_mx
-from h3_a5_braid_v2_hooks import _a2a_after, _a2a_before, fused_qk_norm_rope
 from h3_v8_dense_ops import adaln_indexed_triton_ub_v2, dense_attention_v8, gate_rms_norm_indexed_triton_ub_v2
+
+
+@triton.jit
+def _qk_norm_rope_kernel(
+    q_ptr, k_ptr, qnw_ptr, knw_ptr, cos_ptr, sin_ptr,
+    qo_ptr, ko_ptr,
+    M, eps, BLOCK_M: tl.constexpr,
+):
+    """Fused QK RMSNorm + 96d partial RoPE on [1, M, 56, 128] BF16 (Ascend 950DT)."""
+    pid_m = tl.program_id(0)
+    h = tl.program_id(1)
+    rm = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    mm = rm < M
+    o64 = tl.arange(0, 64)
+    mk = o64 < 48
+    o32 = tl.arange(0, 32)
+    m2d = mm[:, None] & mk[None, :]
+    m2dt = mm[:, None]
+
+    qnw0 = tl.load(qnw_ptr + o64, mask=mk, other=0.0).to(tl.float32)[None, :]
+    qnw1 = tl.load(qnw_ptr + 48 + o64, mask=mk, other=0.0).to(tl.float32)[None, :]
+    qnwt = tl.load(qnw_ptr + 96 + o32).to(tl.float32)[None, :]
+    knw0 = tl.load(knw_ptr + o64, mask=mk, other=0.0).to(tl.float32)[None, :]
+    knw1 = tl.load(knw_ptr + 48 + o64, mask=mk, other=0.0).to(tl.float32)[None, :]
+    knwt = tl.load(knw_ptr + 96 + o32).to(tl.float32)[None, :]
+
+    rb = (rm[:, None] * 56 + h) * 128
+    q0 = tl.load(q_ptr + rb + o64[None, :], mask=m2d, other=0.0).to(tl.float32)
+    q1 = tl.load(q_ptr + rb + 48 + o64[None, :], mask=m2d, other=0.0).to(tl.float32)
+    qt = tl.load(q_ptr + rb + 96 + o32[None, :], mask=m2dt, other=0.0).to(tl.float32)
+    k0 = tl.load(k_ptr + rb + o64[None, :], mask=m2d, other=0.0).to(tl.float32)
+    k1 = tl.load(k_ptr + rb + 48 + o64[None, :], mask=m2d, other=0.0).to(tl.float32)
+    kt = tl.load(k_ptr + rb + 96 + o32[None, :], mask=m2dt, other=0.0).to(tl.float32)
+
+    sq_q = tl.sum(q0 * q0 + q1 * q1, axis=1) + tl.sum(qt * qt, axis=1)
+    sq_k = tl.sum(k0 * k0 + k1 * k1, axis=1) + tl.sum(kt * kt, axis=1)
+    rq = tl.rsqrt(sq_q * (1.0 / 128.0) + eps)[:, None]
+    rk = tl.rsqrt(sq_k * (1.0 / 128.0) + eps)[:, None]
+
+    qn0 = (q0 * rq * qnw0).to(tl.bfloat16).to(tl.float32)
+    qn1 = (q1 * rq * qnw1).to(tl.bfloat16).to(tl.float32)
+    qnt = (qt * rq * qnwt).to(tl.bfloat16)
+    kn0 = (k0 * rk * knw0).to(tl.bfloat16).to(tl.float32)
+    kn1 = (k1 * rk * knw1).to(tl.bfloat16).to(tl.float32)
+    knt = (kt * rk * knwt).to(tl.bfloat16)
+
+    cb = rm[:, None] * 96
+    c0 = tl.load(cos_ptr + cb + o64[None, :], mask=m2d, other=0.0).to(tl.float32)
+    c1 = tl.load(cos_ptr + cb + 48 + o64[None, :], mask=m2d, other=0.0).to(tl.float32)
+    s0 = tl.load(sin_ptr + cb + o64[None, :], mask=m2d, other=0.0).to(tl.float32)
+    s1 = tl.load(sin_ptr + cb + 48 + o64[None, :], mask=m2d, other=0.0).to(tl.float32)
+
+    tl.store(qo_ptr + rb + o64[None, :], (qn0 * c0 - qn1 * s0).to(tl.bfloat16), mask=m2d)
+    tl.store(qo_ptr + rb + 48 + o64[None, :], (qn1 * c1 + qn0 * s1).to(tl.bfloat16), mask=m2d)
+    tl.store(qo_ptr + rb + 96 + o32[None, :], qnt, mask=m2dt)
+    tl.store(ko_ptr + rb + o64[None, :], (kn0 * c0 - kn1 * s0).to(tl.bfloat16), mask=m2d)
+    tl.store(ko_ptr + rb + 48 + o64[None, :], (kn1 * c1 + kn0 * s1).to(tl.bfloat16), mask=m2d)
+    tl.store(ko_ptr + rb + 96 + o32[None, :], knt, mask=m2dt)
+
+
+def fused_qk_norm_rope(
+    q: torch.Tensor, k: torch.Tensor, norm_q: nn.RMSNorm, norm_k: nn.RMSNorm,
+    cos: torch.Tensor, sin: torch.Tensor, block_m: int = 32,
+):
+    M = q.shape[1]
+    qo, ko = torch.empty_like(q), torch.empty_like(k)
+    _qk_norm_rope_kernel[(triton.cdiv(M, block_m), q.shape[2])](
+        q, k, norm_q.weight, norm_k.weight, cos, sin, qo, ko, M, float(norm_q.eps), BLOCK_M=block_m
+    )
+    return qo, ko
+
+
+def _a2a_before(x: torch.Tensor, group: Any, sp: int) -> torch.Tensor:
+    B, M, H, D = x.shape
+    hp = H // sp
+    inp = x.view(B, M, sp, hp, D).permute(2, 0, 1, 3, 4).contiguous()
+    out = torch.empty_like(inp)
+    dist.all_to_all_single(out, inp, group=group)
+    return out.permute(1, 0, 2, 3, 4).reshape(B, sp * M, hp, D).transpose(1, 2).contiguous()
+
+
+def _a2a_after(x: torch.Tensor, group: Any, sp: int) -> torch.Tensor:
+    B, hp, S, D = x.shape
+    M = S // sp
+    inp = x.view(B, hp, sp, M, D).permute(2, 0, 3, 1, 4).contiguous()
+    out = torch.empty_like(inp)
+    dist.all_to_all_single(out, inp, group=group)
+    return out.permute(1, 2, 0, 3, 4).reshape(B, M, sp * hp * D).contiguous()
 
 
 def _norm1_qkv(blk, x, shift, scale, idx, to_q, to_k, to_v, heads, adaln_mode, mindiesd_fn, stats, qkv_mx8, scale_alg=1):

@@ -23,13 +23,13 @@ export H3_VAE_ENC_BATCH=1 H3_CACHE_LOCAL_SPAN=1 H3_FAST_TIMESTEPS=1
 export H3_VAE_ENCODER_RESIDENT=1 H3_AUDIO_VAE_RESIDENT=1 H3_VAE_DECODER_RESIDENT=1 H3_TEXT_ENCODER_RESIDENT=1
 
 [ -f /usr/local/Ascend/ascend-toolkit/set_env.sh ] && source /usr/local/Ascend/ascend-toolkit/set_env.sh || true
-if ! ls "$SO_DIR"/h3_fa_m43_ext*.so >/dev/null 2>&1 || ! ls "$SO_DIR"/h3_fa_bf16_ext*.so >/dev/null 2>&1; then
+if ! ls "$SO_DIR"/h3_fa_m43_ext*.so >/dev/null 2>&1; then
   bash "$BRAID_DIR/kernels/dense_fa/build_dense_fa_950.sh"
 fi
 
 mkdir -p "$OUT_DIR/BF16_warm" "$OUT_DIR/v8_A17" "$OUT_DIR/qc" "$TRITON_CACHE_DIR"
 BF16_OPTS="{\"mode\":\"bf16_warm\",\"text_encoder_tp\":$NPROC,\"case_dir\":\"$H3_CASE_DIR\"}"
-V8_OPTS="{\"mode\":\"v8_iso50\",\"text_encoder_tp\":$NPROC,\"case_dir\":\"$H3_CASE_DIR\",\"adaln_mode\":\"triton_ub_v2\",\"attn_backend\":\"m43_dense_hif8_m1bf16\",\"use_fused_gate_norm2\":true,\"tail_steps\":0,\"bf16_anchors\":[],\"patch_vae\":true,\"scale_alg\":0,\"force_int8_projs\":[\"to_q\",\"to_k\",\"to_v\",\"to_out\",\"wo\",\"out_proj\"]}"
+V8_OPTS="{\"mode\":\"v8_iso50\",\"text_encoder_tp\":$NPROC,\"case_dir\":\"$H3_CASE_DIR\",\"adaln_mode\":\"triton_ub_v2\",\"attn_backend\":\"m43_dense_hif8\",\"use_fused_gate_norm2\":true,\"tail_steps\":0,\"bf16_anchors\":[],\"patch_vae\":true,\"scale_alg\":0,\"force_int8_projs\":[\"to_q\",\"to_k\",\"to_v\",\"to_out\",\"wo\",\"out_proj\"]}"
 
 echo "[1/3] Running BF16_warm (strict 50/50)..."
 H3_RUN="$OUT_DIR/BF16_warm" python3 -m torch.distributed.run --nnodes=1 --node_rank=0 --nproc_per_node="$NPROC" \

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Standalone Ascend 950DT Dense FA builder (m1_bf16 + m43_fused_hif8, 100% Dense FA ONLY).
+# Standalone Ascend 950DT Dense FA builder (m43_fused_hif8, 100% Dense FA ONLY).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT_DIR="${H3_DENSE_FA_SO_DIR:-$SCRIPT_DIR/build}"
 SOC_VERSION="${SOC_VERSION:-Ascend950DT_9582}"
@@ -14,7 +14,7 @@ fi
 [ -f /usr/local/Ascend/ascend-toolkit/set_env.sh ] && source /usr/local/Ascend/ascend-toolkit/set_env.sh || true
 
 mkdir -p "$OUT_DIR"
-for k in m1_bf16 m43_fused_hif8; do
+for k in m43_fused_hif8; do
   echo "=== Building dense FA kernel: $k (SOC=$SOC_VERSION) ==="
   KSRC="$SCRIPT_DIR/$k"
   KBLD="$OUT_DIR/_cmake_$k"
@@ -36,12 +36,10 @@ if [ -e /dev/davinci_manager ]; then
   python3 - "$OUT_DIR" << 'PY'
 import sys, torch, torch_npu
 sys.path.insert(0, sys.argv[1])
-import h3_fa_bf16_ext, h3_fa_m43_ext
-print("[BUILD_OK]", h3_fa_bf16_ext.__file__, h3_fa_m43_ext.__file__)
+import h3_fa_m43_ext
+print("[BUILD_OK]", h3_fa_m43_ext.__file__)
 PY
 else
-  for sym in PyInit_h3_fa_bf16_ext PyInit_h3_fa_m43_ext; do
-    nm -D "$OUT_DIR"/h3_fa_*.so | grep -q " T ${sym}$"
-  done
-  echo "[BUILD_OK_CPU_ONLY] PyInit symbols verified (no /dev/davinci_manager mounted)"
+  nm -D "$OUT_DIR"/h3_fa_m43_ext*.so | grep -q " T PyInit_h3_fa_m43_ext$"
+  echo "[BUILD_OK_CPU_ONLY] PyInit_h3_fa_m43_ext verified (no /dev/davinci_manager mounted)"
 fi

@@ -61,6 +61,37 @@ class BraidStepState:
         self.current_step = int(step_idx)
 
 
+@dataclass(frozen=True)
+class BraidConfig:
+    """MiniMax-H3 Ascend 950DT v8 (Iso-50, 100% Dense FA) runtime configuration."""
+    eval_steps: int = 50
+    sp_size: int = 8
+    model_root: str = ""
+    enable_megakernel: bool = True
+    matmul_mode: str = "mxfp8"
+    attn_mode: str = "hifp8"
+    step_schedule: Optional[Tuple[int, str, str]] = None
+    mxfp8_anchor_blocks: Tuple[int, ...] = ()
+    always_mxfp8_projs: Tuple[str, ...] = ("to_out", "wo", "out_proj", "fc1", "w_fc1", "linear_1", "ff.net.0")
+    fc2_had32: bool = False
+    bf16_attn_anchor_blocks: Tuple[int, ...] = ()
+    attn_bf16_tail_steps: int = 0
+    stem_h128_blocks: Tuple[int, ...] = ()
+    keep_int8_tail_blocks: Tuple[int, ...] = ()
+    force_int8_projs: Tuple[str, ...] = ("to_q", "to_k", "to_v", "to_out", "wo", "out_proj")
+    mxfp8_scale_alg: int = 0
+    patch_vae_mxfp8: bool = True
+
+    @classmethod
+    def for_preset(cls, name: str, **overrides: Any) -> "BraidConfig":
+        if name in ("bf16_warm", "P0_stock"):
+            kw: Dict[str, Any] = dict(enable_megakernel=False, matmul_mode="w8a8", attn_mode="bf16", patch_vae_mxfp8=False, force_int8_projs=())
+        else:
+            kw = dict(enable_megakernel=True, matmul_mode="mxfp8", attn_mode="hifp8", patch_vae_mxfp8=True)
+        kw.update(overrides)
+        return cls(**kw)
+
+
 def _pack_mxfp(
     w: torch.Tensor,
     dst_type: Any,
