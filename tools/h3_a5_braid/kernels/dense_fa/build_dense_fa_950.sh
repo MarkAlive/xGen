@@ -33,7 +33,7 @@ if [ -n "$OBJDUMP" ]; then
   done
 fi
 python3 - "$OUT_DIR" << 'PY'
-import sys
+import sys, torch
 sys.path.insert(0, sys.argv[1])
 import h3_fa_bf16_ext, h3_fa_m43_ext
 print("[BUILD_OK]", h3_fa_bf16_ext.__file__, h3_fa_m43_ext.__file__)

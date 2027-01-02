@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """MiniMax-H3 Quantitative Video/Audio/Color/Temporal Precision Audit (Gate 1 · v2.2).
 
 Self-contained, zero-hardcoded-path CLI tool designed to pair with
