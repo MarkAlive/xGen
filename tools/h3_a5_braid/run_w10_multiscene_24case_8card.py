@@ -7,8 +7,9 @@ from __future__ import annotations
 import json, os, sys, time, types
 from pathlib import Path
 import torch, torch.distributed as dist, torch_npu  # noqa: F401
-sys.path.insert(0, "/dev/shm/h3_braid_rsi/achievement")
-sys.path.insert(0, "/dev/shm/h3_braid_rsi/v2")
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 sys.modules.setdefault("ffmpeg", types.ModuleType("ffmpeg"))
 from x_diffusers import InferenceManager, init_env, parse_args
 import x_diffusers.framework.h3_encoders as _h3_enc
@@ -24,8 +25,10 @@ def main() -> None:
     tag = sys.argv[1]
     opts = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
     mode = opts.get("mode", "v8_iso50")  # bf16_warm | v8_iso50
-    manifest_p = Path(opts.get("manifest", "/dev/shm/h3_braid_rsi/v2/multiscene_24cases.json"))
-    inputs_root = Path(opts.get("inputs_root", "/dev/shm/h3_braid_rsi/npu_950_dense/inputs_v2/benchmarks/h3_950dt_inputs"))
+    manifest_p = Path(opts.get("manifest", os.environ.get("H3_MULTISCENE_MANIFEST", "")))
+    inputs_root = Path(opts.get("inputs_root", os.environ.get("H3_INPUTS_ROOT", "")))
+    if not manifest_p.is_file():
+        raise FileNotFoundError(f"Pass manifest in opts or H3_MULTISCENE_MANIFEST: {manifest_p}")
     cases = json.loads(manifest_p.read_text(encoding="utf-8"))["cases"]
     subset = opts.get("case_ids")
     if subset:

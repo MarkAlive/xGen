@@ -176,8 +176,8 @@ def stock_xgen(qkv, qn_w, kn_w, cos, sin, h128=None, eps=1e-5):
 
 
 def run_wave6():
-    sys.path.insert(0, "/dev/shm/h3_braid_rsi")
-    from frozen_eval_contract import SHAPES_SP8, BLOCKS_50STEPS, paired_time_ms, accuracy_metrics
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     torch.npu.set_device(0)
     torch.manual_seed(42)
     dev = "npu:0"
@@ -187,7 +187,7 @@ def run_wave6():
     h0 = torch.zeros(64, 128, device=dev, dtype=torch.bfloat16); h0[:48] = h128[:48]
     h1 = torch.zeros(64, 128, device=dev, dtype=torch.bfloat16); h1[:48] = h128[48:96]
     ht = h128[96:128].contiguous()
-    results = {"lane": "mega-2", "wave": 6, "host": "A5_16_200", "container": "m00885302_h3_a5_200", "npu_physical": 7, "trials": []}
+    results = {"lane": "mega-2", "wave": 6, "trials": []}
 
     for sname, (M, S) in SHAPES_SP8.items():
         qkv = torch.randn(M, 21504, device=dev, dtype=torch.bfloat16) * 0.5

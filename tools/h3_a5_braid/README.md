@@ -34,16 +34,15 @@ Only **`P10_mxfp8_alg1_triton2d`** is recommended for production deployment (unc
 - **Gate 2 Subject/Audio Check**: 2-person identity strictly conserved (no cloning/interpenetration), verbatim ASR `"雨小一点了。走吧，你撑伞。"`, `20ms` audio envelope correlation `0.9970` (`vs P0`), `Log-Mel cos = 0.9868`, `specMid = 0.9571`. The `00:03` early umbrella raise is verified `BASE_INHERITED` (present in `BF16_golden`).
 - **8-Card (`SP8`) Audited Strict-Additive Projection (`S2`, 50 steps)**: `74.54 s -> 41.82 s` (`1.782×`); 20-step vs `v0` (`36.65 s`): `17.32 s` (`2.116×`); `2,500`-block full-Softmax resident ODE `x_50`: `66.68 dB / cos=0.99978` (`+5.08 dB` vs Stock INT8 `61.60 dB`).
 
-## Usage (Offline Standalone `xGen`)
+## Usage (100% Standalone Offline `xGen` Acceptance)
 
 ```bash
-export H3_NPROC=8 ASCEND_RT_VISIBLE_DEVICES=0,1,2,3,4,5,6,7
-export H3_MODEL=/dev/shm/xgen_diffusers_model
-export H3_ADALN=/dev/shm/h3_braid_rsi/ref2va-51step.safetensors
-bash tools/h3_a5_braid/run_8card_50step_triple.sh /tmp/h3_out
+export H3_MODEL=/path/to/minimax_h3_diffusers_model
+export H3_CASE_DIR=/path/to/ref2va_case_dir   # contains prompt.json + ref*.png
+bash tools/h3_a5_braid/verify_v8_sp8_standalone.sh /tmp/h3_v8_acceptance
 ```
 
-For `4-card SP4` fallback: set `H3_NPROC=4` and `ASCEND_RT_VISIBLE_DEVICES=<4 healthy NPUs>`.
+The standalone acceptance script automatically builds `h3_fa_bf16_ext` and `h3_fa_m43_ext` from `tools/h3_a5_braid/kernels/dense_fa/` if not already compiled, runs `BF16_warm` (`50/50`) and `v8_A17` (`50/50`) on 8-card `SP8`, and runs `tools/h3_a5_braid/qc/h3_quant_audit.py` (`Gate 1` + `Gate 2` contact sheets) with **zero dependency** on any external repository.
 
 ## Files
 - `h3_a5_braid_plugin.py` — `BraidConfig`, preset registry, SHA-256 config identity, runtime hook manager

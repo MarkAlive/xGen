@@ -1,11 +1,11 @@
 """Shared xGen argv builder & strict media/metrics helpers for Wave 10 SP8 runners."""
 from __future__ import annotations
-import json, subprocess, time
+import json, os, subprocess, time
 from pathlib import Path
 import torch, torch.distributed as dist
 from h3_rigor_guard import decode_clip_strict, sha256_file
 
-DEFAULT_RAIN_CASE = "/mnt/xds/sfs/m00885302/H3/rain_umbrella_benchmark_cases_20261220/cases/雨夜撑伞同行_R2VA_5s_5img"
+DEFAULT_RAIN_CASE = os.environ.get("H3_CASE_DIR", "")
 
 def snap_npu() -> str:
     return subprocess.check_output(["npu-smi", "info"], text=True, timeout=15)

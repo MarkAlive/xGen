@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 PLUGIN_DIR = Path(__file__).resolve().parent
-XGEN_SP8_DIR = Path(os.environ.get("XGEN_ROOT", "/mnt/xds/sfs/m00885302/H3/xGen")) / "tools" / "h3_sp8"
+XGEN_SP8_DIR = Path(os.environ.get("XGEN_ROOT", str(Path(__file__).resolve().parents[2]))) / "tools" / "h3_sp8"
 for p in (str(PLUGIN_DIR), str(XGEN_SP8_DIR)):
     if p not in sys.path:
         sys.path.insert(0, p)
@@ -52,8 +52,8 @@ def load_braid_config_from_env() -> BraidConfig:
         keep_int8_tail_blocks=_parse_anchors(os.environ.get("H3_BRAID_KEEP_INT8_TAIL_BLOCKS", "")),
         teacache_skip_early=int(os.environ.get("H3_BRAID_TEACACHE_SKIP_EARLY", "0")),
         vae_tile_batch_size=int(os.environ.get("H3_BRAID_VAE_TILE_BATCH_SIZE", "32")),
-        adaln_cache_path=os.environ.get("H3_BRAID_ADALN_CACHE", "/dev/shm/h3_braid_rsi/ref2va-51step.safetensors"),
-        model_root=os.environ.get("H3_MODEL", "/dev/shm/xgen_diffusers_model"),
+        adaln_cache_path=os.environ.get("H3_BRAID_ADALN_CACHE", ""),
+        model_root=os.environ.get("H3_MODEL", ""),
     )
 
 

@@ -51,8 +51,8 @@ class BraidConfig:
     teacache_skip_early: int = 0  # 0=off, 16=fixed_skip16_reuse [2..30]
     vae_tile_batch_size: int = 32  # attn-2 W7: -0.135s on 36L Video VAE ViT
     patch_vae_mxfp8: bool = True   # False keeps VAE encoder/decoder 100% exact FP16/BF16
-    adaln_cache_path: str = "/dev/shm/h3_braid_rsi/ref2va-51step.safetensors"
-    model_root: str = "/dev/shm/xgen_diffusers_model"
+    adaln_cache_path: str = ""
+    model_root: str = ""
     min_psnr_db: float = 40.0
     min_cos: float = 0.999
     max_rel_l2: float = 0.02
@@ -258,9 +258,9 @@ def run_smoke_check(cfg: Optional[BraidConfig] = None) -> Dict[str, Any]:
         "shape_guards": shape_ok,
         "adaln_cache": cache_info,
         "sample_argv": plugin.build_xgen_argv(
-            "/mnt/xds/sfs/m00885302/H3/xGen/run_h3_offline.py",
-            "/dev/shm/h3_braid_rsi/rain_5s_5img.json",
-            "/dev/shm/h3_braid_rsi/out_rain_50step",
+            "run_h3_offline.py",
+            "case_5s_5img.json",
+            "/tmp/h3_out_50step",
         ),
     }
 

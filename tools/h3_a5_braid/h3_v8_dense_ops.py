@@ -5,6 +5,7 @@ Strictly 100% Dense FA ONLY (never touches sparse/BSA kernels).
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 from pathlib import Path
 from typing import Any, Optional, Tuple
@@ -14,8 +15,9 @@ import torch.nn as nn
 import torch_npu
 import triton
 
-_OPS_DIR = "/dev/shm/h3_braid_rsi/npu_950_dense/ops/x_base/x_base/operator/npu_950"
-_SO_DIR = "/dev/shm/h3_braid_rsi/npu_950_dense/so_out"
+_HERE = Path(__file__).resolve().parent
+_OPS_DIR = os.environ.get("H3_NPU950_OPS_DIR", str(_HERE / "ops"))
+_SO_DIR = os.environ.get("H3_DENSE_FA_SO_DIR", str(_HERE / "kernels" / "dense_fa" / "build"))
 _EXTS: dict[str, Any] = {}
 _MOD_V2: Any = None
 

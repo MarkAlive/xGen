@@ -49,14 +49,11 @@ def main() -> None:
     mode = opts.get("mode", "iso50_anc4_bf16vae")  # bf16_warm | p0_warm | iso50_anc4_bf16vae | w8_iso50
     te_tp = str(opts.get("text_encoder_tp", 8))
     use_vae_parallel = bool(opts.get("vae_tile_parallel", False))
-    case_dir = Path(opts.get(
-        "case_dir",
-        "/mnt/xds/sfs/m00885302/H3/rain_umbrella_benchmark_cases_20261220/cases/雨夜撑伞同行_R2VA_5s_5img",
-    ))
+    case_dir = Path(opts.get("case_dir", os.environ.get("H3_CASE_DIR", "")))
     out_dir = Path(os.environ["H3_RUN"])
     ws, rank = int(os.environ.get("WORLD_SIZE", "8")), int(os.environ.get("RANK", "0"))
     cards = tuple(int(c) for c in os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3,4,5,6,7").split(","))
-    os.environ.setdefault("TRITON_CACHE_DIR", "/dev/shm/h3_braid_rsi/triton_cache")
+    os.environ.setdefault("TRITON_CACHE_DIR", "/tmp/h3_triton_cache")
     if rank == 0:
         out_dir.mkdir(parents=True, exist_ok=True)
         npu_pre = _snap_npu()

@@ -3,8 +3,9 @@ from __future__ import annotations
 import json, os, sys, time, types
 from pathlib import Path
 import torch, torch.distributed as dist, torch_npu  # noqa: F401
-sys.path.insert(0, "/dev/shm/h3_braid_rsi/achievement")
-sys.path.insert(0, "/dev/shm/h3_braid_rsi/v2")
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 sys.modules.setdefault("ffmpeg", types.ModuleType("ffmpeg"))
 from x_diffusers import InferenceManager, init_env, parse_args
 import x_diffusers.framework.h3_encoders as _h3_enc
@@ -24,7 +25,7 @@ def main() -> None:
     out_dir = Path(os.environ["H3_RUN"])
     ws, rank = int(os.environ.get("WORLD_SIZE", "8")), int(os.environ.get("RANK", "0"))
     cards = tuple(int(c) for c in os.environ.get("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3,4,5,6,7").split(","))
-    os.environ.setdefault("TRITON_CACHE_DIR", "/dev/shm/h3_braid_rsi/triton_cache")
+    os.environ.setdefault("TRITON_CACHE_DIR", "/tmp/h3_triton_cache")
     if rank == 0:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / f"{tag}_npu_before.txt").write_text(snap_npu(), encoding="utf-8")

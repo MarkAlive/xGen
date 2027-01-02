@@ -38,10 +38,7 @@ def main() -> None:
     if 56 % world_size != 0 or 64 % world_size != 0:
         raise ValueError(f"WORLD_SIZE={world_size} must divide 56 DiT heads and 64 Text heads (use 8, 4, 2, or 1)")
 
-    case_dir = Path(os.environ.get(
-        "H3_CASE_DIR",
-        "/mnt/xds/sfs/m00885302/H3/rain_umbrella_benchmark_cases_20261220/cases/雨夜撑伞同行_R2VA_5s_5img",
-    ))
+    case_dir = Path(os.environ.get("H3_CASE_DIR", ""))
     out_dir = Path(os.environ["H3_RUN"])
     if rank == 0:
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -51,7 +48,7 @@ def main() -> None:
 
     model_root = os.environ.get("H3_MODEL", "/dev/shm/xgen_diffusers_model")
     dit_path = os.environ.get("H3_DIT", f"{model_root}/transformer_ref")
-    adaln_path = os.environ.get("H3_ADALN", "/dev/shm/h3_braid_rsi/ref2va-51step.safetensors")
+    adaln_path = os.environ.get("H3_ADALN", "")
 
     cfg = BraidConfig.for_preset(preset, sp_size=world_size, model_root=model_root, adaln_cache_path=adaln_path)
     plugin = H3A5BraidPlugin(cfg)

@@ -2,15 +2,15 @@
 # H3-Braid-RSI v1: Adaptive 8->4 Card 50-Step 100%-Dense-FA Triple Runner (Offline xGen)
 set -euo pipefail
 
-OUT_DIR="${1:-/dev/shm/h3_braid_rsi/triple_50step_rain_$(date +%Y%m%d_%H%M%S)}"
+PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+XGEN_ROOT="${XGEN_ROOT:-$(cd "$PLUGIN_DIR/../.." && pwd)}"
+OUT_DIR="${1:-/tmp/h3_triple_50step_$(date +%Y%m%d_%H%M%S)}"
 NPROC="${H3_NPROC:-8}"
 DO_WARMUP="${H3_DO_WARMUP:-1}"
-XGEN_ROOT="${XGEN_ROOT:-/mnt/xds/sfs/m00885302/H3/xGen}"
-H3_MODEL="${H3_MODEL:-/dev/shm/xgen_diffusers_model}"
+H3_MODEL="${H3_MODEL:?Set H3_MODEL to MiniMax-H3 diffusers model directory}"
 H3_DIT="${H3_DIT:-${H3_MODEL}/transformer_ref}"
-H3_ADALN="${H3_ADALN:-/dev/shm/h3_braid_rsi/ref2va-51step.safetensors}"
-H3_CASE_DIR="${H3_CASE_DIR:-/mnt/xds/sfs/m00885302/H3/rain_umbrella_benchmark_cases_20261220/cases/雨夜撑伞同行_R2VA_5s_5img}"
-PLUGIN_DIR="${PLUGIN_DIR:-/dev/shm/h3_braid_rsi/arch-2}"
+H3_ADALN="${H3_ADALN:-}"
+H3_CASE_DIR="${H3_CASE_DIR:?Set H3_CASE_DIR to a Ref2VA case directory}"
 
 mkdir -p "$OUT_DIR" /tmp/braid_triton_cache
 export TMPDIR=/tmp/braid_triton_cache TRITON_CACHE_DIR=/tmp/braid_triton_cache
