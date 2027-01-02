@@ -69,3 +69,19 @@ Always run with **`--text_encoder_tp 8`** and **`H3_VAE_ENC_BATCH=1`** (`te_lm_m
 
 Cross-case verified on `雨夜撑伞同行_R2VA_5s_9img` (`BF16_golden = 151.022 s`): `turbo = 30.556 s (4.942×)`, `balanced = 35.112 s (4.301×)` — both `ALL G / ALERTS=[] / PRO=False`.
 Modules added: `h3_a5_braid_v2_hooks.py` (Triton `QKNorm+96dRoPE` + hookless dispatch), `h3_a5_braid_stepcache.py` (adaptive damped `TaylorSeer/TeaCache`). `packed_overlap_a2a` intentionally excluded (bit-exact but slower under `HCCL_DETERMINISTIC=true`).
+
+## Wave 10 `v8` Champion (`A17_sharedqkv_w8a8_t0_a0`, 2027-01-02, Strict 50/50 Iso-50, 100% Dense FA)
+
+| Metric | 8× H200 Bar | `BF16_warm` (`209`) | **`v8 · A17_sharedqkv_w8a8_t0_a0`** |
+| :--- | :---: | :---: | :---: |
+| `infer_s` (`wall_s`) | `62.90 s` | `101.106 s` (`101.128 s`) | **`59.121 s` (`59.143 s`, `-3.78 s` vs H200, `1.710×` vs BF16)** |
+| `SSIM` / `RGB PSNR` | `≥ 0.85` | Ref | **`0.8878 (G)` / `27.05 dB`** |
+| `late dp02` / `dp98` / `delta_b` | `≤ +0.006` | `0 / 0 / 0` | **`-0.0064 (G)` / `-0.0044 (G)` / `+0.116`** |
+| `cuts` / `drift` / `melt` | `[86]` / `0` / `0` | `[86]` | **`[86]` / `0` / `0f`** |
+| `Audio HF` / `specMid` | — | Ref | **`0.906` / `0.9714`** |
+| `peak_alloc_gib` | `< 96 GiB` | `78.77 GiB` | **`59.200 GiB`** |
+| `h3_qc v2.2` Gate 1 / Gate 2 | `ALL G / PASS` | Ref | **`ALL G / alerts=[] / Pro=N` · `PASS`** |
+
+- **Recipe**: Bit-exact shared-prequant `W8A8 INT8` on `to_q/to_k/to_v/to_out` (`force_int8_projs`) + `FFN MXFP8 (scale_alg=0)` + `100% m43_fused_hif8` Dense FA (`tail_steps=0, bf16_anchors=[]`) + exact `triton_ub_v2` AdaLN & `gate_rms_norm_indexed_triton_ub_v2` + `VAE ViT MXFP8 (scale_alg=0, TileParallel=8)` + `TextEncoder TP=8`.
+- **12-Case `Ref2VA` Generalization** (`rain`/`bicycle`/`dance` × `5img`/`1img` × `5s`/`10s`): **`11/12 Pro=N [] (91.7%)`**, **`5/12 ALL G`**, `0` melt frames, **`speedup p50 = 1.707×` / `p90 = 1.775×`**.
+- **Runners**: `run_w10_sp8_v8.py`, `run_w10_multiscene_24case_8card.py`, `w10_argv_helper.py`, `h3_v8_dense_ops.py`, `h3_a5_braid_v8_hooks.py`.
